@@ -32,6 +32,7 @@ short program of integer operations.
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures the chips against the baselines, into [BENCH.md](BENCH.md) |
+| [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries against the reference |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation

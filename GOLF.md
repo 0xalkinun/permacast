@@ -1,0 +1,75 @@
+# Permacast Golf
+
+[SPEC.md](SPEC.md) is the one boundary between training, compilers and software
+baselines. That makes it an open benchmark with three tracks:
+
+1. **Model Golf** — lowest bits per byte within a fixed ROM budget.
+2. **Compiler Golf** — fastest and smallest bit-exact chip for a pinned model.
+3. **Baseline Bounty** — faster bit-exact [cpu.c](cpu.c) or [gpu.py](gpu.py)
+   implementations to keep our baselines honest.
+
+Every entry is verified bit for bit against [ref.py](ref.py).
+
+## Verify an entry
+
+Prepare the canonical validation file with `python stories.py` (SHA-256
+`f82fdbcc962645c8866a2e49e07827574d15c529931da2b7c566caaa1a902c23`), then run:
+
+    python golf.py model.pc --valid data/stories-valid.txt --sim 256
+
+This validates `model.pc` against `SPEC.md`, computes its exact ROM and RAM
+bits, checks bit-exact agreement with `ref.py` (in PyTorch and Verilator),
+scores it on the held-out text, and prints a leaderboard row.
+
+## Track 1: Model Golf
+
+Any valid `permacast 0` model is allowed—any architecture, training framework,
+distillation, sparsity or weight range—as long as:
+
+- `ref.py` accepts it and produces a 256-element score vector `y` (either as
+  `out y`, or as the `y` value before sampling `choice` with `SCALE = 256`).
+- Its declared **ROM bits** (sum of `elements * signed_bits(min, max)` over all
+  `const` entries, excluding sampling table `GUMBEL` if present—or total ROM as
+  reported by `golf.py`) fit within the tier's ceiling.
+- It is evaluated on the first 2,048 windows of 256 bytes of `stories-valid.txt`,
+  each begun from zero state, using `python golf.py`.
+
+### Hardware ROM Tiers
+
+| Tier | ROM limit | Target hardware |
+| --- | --- | --- |
+| **Tiny Tapeout** | ≤ 16,384 bits (2 KB) | Standard-cell logic ROM on Tiny Tapeout |
+| **ECP5** | ≤ 1,600,000 bits (~200 KB) | Lattice ECP5-85F FPGA |
+| **GF180** | ≤ 4,200,000 bits (~525 KB) | `wafer.space` GF180MCU 1×1 mask-ROM die |
+| **K7** | ≤ 24,000,000 bits (~3 MB) | Surplus Xilinx Kintex-7 XC7K480T BRAM |
+
+### Current Leaderboard (TinyStories valid, bits per byte — lower is better)
+
+| Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| Tiny Tapeout | *(open)* | | | | | First verified entry claims the slot |
+| ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | **1.097** | 1L 3-bit GRU, 404 units |
+| GF180 | `levels3-units720-steps40k` | `48079bf05481` | 4,091,264 | 196,345 | **0.952** | 1L 3-bit GRU, 720 units, 40k steps |
+| K7 | *(open)* | | | | | Training first flagship candidate in #3 |
+
+## Track 2: Compiler Golf
+
+Compile the pinned canonical model **`levels3-units404`** (SHA-256
+`5acad3045405`) to Verilog targeting a Lattice **ECP5-85F** with open tools
+(Yosys + `nextpnr-ecp5 --85k --package CABGA381 --seed 1`).
+
+- Output must match `ref.py` bit for bit in simulation (`tb.v`).
+- Ranked by **steps per second** (`clock_MHz * 1e6 / ticks_per_step`), with
+  logic cells, flip-flops, block RAMs and multipliers reported honestly.
+
+| Entry | Matrix × Vector | Ticks/step | Clock, MHz | Steps/s | Logic cells | BRAMs |
+| --- | --- | --- | --- | --- | --- | --- |
+| `compile.py` (`70751cb`) | 256 × 4 | 2,721 | 72.1 | **26,495** | 52,625 | 133 |
+| `compile.py` (`2fefbaf`) | 256 × 4 | 2,721 | 70.4 | 25,890 | 42,055 | 133 |
+
+## Track 3: Baseline Bounty
+
+Help the software baselines beat our chips harder. Open a PR improving
+[cpu.c](cpu.c) (single core) or [gpu.py](gpu.py) (1 stream or 1,024 streams)
+while passing `python test.py` bit for bit. Every verified improvement is
+merged and published in [BENCH.md](BENCH.md).
