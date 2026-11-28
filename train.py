@@ -55,6 +55,16 @@ def shift_for(fan_in, levels):
     return max(4, round(math.log2(math.sqrt(fan_in) * levels * 0.55)))
 
 
+def quantize_param(p, spec):
+    """Quantize a latent parameter in [-1, 1] (or [0, 1]) according to spec."""
+    if spec == 'asym3':  # full 3-bit signed range [-4, 3]
+        v = p * 3.5 - 0.5
+        return ste(v, v.round().clamp(-4, 3))
+    if isinstance(spec, tuple) and spec[0] == 'nonneg':
+        return ste(p * spec[1], (p * spec[1]).round())
+    return ste(p * spec, (p * spec).round())
+
+
 if triton is not None:
     @triton.jit
     def _scan_fwd(Z, C, H, B, L, D, BLOCK: tl.constexpr):
@@ -180,20 +190,23 @@ matmul y Wy h{loops}
 
 
 def mingru(n, levels=3, layers=4, m=32):
-    """A multi-layer diagonal gated recurrence (MinGRU) with 1-byte token shift
-    and gated ReLU-GLU channel mixing. Every matmul runs across all time steps
-    in parallel during training while exporting to exact SPEC.md v0."""
+    """A multi-layer diagonal gated recurrence (MinGRU) with 1-byte token shift,
+    ReLU-GLU channel mixing, full 3-bit signed weights [-4, 3] (when levels=3),
+    and learned 8-bit per-channel post-scales. Exports to exact SPEC.md v0."""
     def rand(*shape):
         return torch.rand(shape) * 2 - 1
 
     def weights(*shape):
+        if levels == 3:
+            return 'asym3', rand(*shape) / 3.5
         return levels, rand(*shape) / levels
 
     ke, kd = shift_for(m, levels), shift_for(n, levels)
     consts = {
         'E': (127, rand(256, m)),
         'We': weights(n, m), 'be': (127 << ke, torch.zeros(n)),
-        'Wy': weights(256, n), 'by': (4096, torch.zeros(256)),
+        'Wy': weights(256, n), 's_Wy': (('nonneg', 127), torch.full((256,), 64.0 / 127.0)),
+        'by': (4096, torch.zeros(256)),
     }
     program = 'in x 256\n'
     for l in range(1, layers + 1):
@@ -207,14 +220,20 @@ clamp x0 x0c -127 127
 '''
     for l in range(1, layers + 1):
         consts.update({
-            f'mp{l}': (128, torch.full((n,), 0.5)), f'mq{l}': (128, torch.full((n,), 0.5)),
-            f'Wz{l}': weights(n, n), f'bz{l}': (127 << kd, torch.linspace(0.03, 0.85, n)),
-            f'Wc{l}': weights(n, n), f'bc{l}': (127 << kd, torch.zeros(n)),
-            f'Wg{l}': weights(n, n), f'bg{l}': (127 << kd, torch.zeros(n)),
-            f'Wv{l}': weights(n, n), f'bv{l}': (127 << kd, torch.zeros(n)),
-            f'Wo{l}': weights(n, n), f'bo{l}': (127 << kd, torch.zeros(n)),
+            f'mp{l}': (('nonneg', 128), torch.full((n,), 0.5)),
+            f'mq{l}': (('nonneg', 128), torch.full((n,), 0.5)),
+            f'Wz{l}': weights(n, n), f's_Wz{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bz{l}': (127 << (kd + 6), torch.linspace(0.03, 0.85, n)),
+            f'Wc{l}': weights(n, n), f's_Wc{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bc{l}': (127 << (kd + 6), torch.zeros(n)),
+            f'Wg{l}': weights(n, n), f's_Wg{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bg{l}': (127 << (kd + 6), torch.zeros(n)),
+            f'Wv{l}': weights(n, n), f's_Wv{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bv{l}': (127 << (kd + 6), torch.zeros(n)),
+            f'Wo{l}': weights(n, n), f's_Wo{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bo{l}': (127 << (kd + 6), torch.zeros(n)),
         })
-        inp = f'x{l - 1}'
+        inp, ks = f'x{l - 1}', kd + 6
         program += f'''\
 sub pd_{l} p{l} {inp}
 mul pm_{l} mp{l} pd_{l}
@@ -223,12 +242,14 @@ add pt_{l} {inp} ps_{l}
 clamp xin_{l} pt_{l} -127 127
 next p{l} {inp}
 matmul z0_{l} Wz{l} xin_{l}
-add z1_{l} z0_{l} bz{l}
-shr z2_{l} z1_{l} {kd}
+mul zs_{l} z0_{l} s_Wz{l}
+add z1_{l} zs_{l} bz{l}
+shr z2_{l} z1_{l} {ks}
 clamp z_{l} z2_{l} 0 128
 matmul c0_{l} Wc{l} xin_{l}
-add c1_{l} c0_{l} bc{l}
-shr c2_{l} c1_{l} {kd}
+mul cs_{l} c0_{l} s_Wc{l}
+add c1_{l} cs_{l} bc{l}
+shr c2_{l} c1_{l} {ks}
 clamp c_{l} c2_{l} -127 127
 sub d_{l} c_{l} h{l}
 mul u_{l} z_{l} d_{l}
@@ -245,47 +266,53 @@ add qt_{l} xm_{l} qs_{l}
 clamp fin_{l} qt_{l} -127 127
 next q{l} xm_{l}
 matmul g0_{l} Wg{l} fin_{l}
-add g1_{l} g0_{l} bg{l}
-shr g2_{l} g1_{l} {kd}
+mul gs_{l} g0_{l} s_Wg{l}
+add g1_{l} gs_{l} bg{l}
+shr g2_{l} g1_{l} {ks}
 clamp g_{l} g2_{l} 0 127
 matmul v0_{l} Wv{l} fin_{l}
-add v1_{l} v0_{l} bv{l}
-shr v2_{l} v1_{l} {kd}
+mul vs_{l} v0_{l} s_Wv{l}
+add v1_{l} vs_{l} bv{l}
+shr v2_{l} v1_{l} {ks}
 clamp v_{l} v2_{l} -127 127
 mul gv_{l} g_{l} v_{l}
 shr fm_{l} gv_{l} 7
 matmul o0_{l} Wo{l} fm_{l}
-add o1_{l} o0_{l} bo{l}
-shr o2_{l} o1_{l} {kd}
+mul os_{l} o0_{l} s_Wo{l}
+add o1_{l} os_{l} bo{l}
+shr o2_{l} o1_{l} {ks}
 add o3_{l} xm_{l} o2_{l}
 clamp x{l} o3_{l} -127 127
 '''
     program += f'''\
 matmul y0 Wy x{layers}
-add y y0 by
+mul ys y0 s_Wy
+shr yq ys 6
+add y yq by
 '''
     return consts, program, (layers, ke, kd)
 
 
 def run_mingru(consts, x, layers, ke, kd):
     """Exact batched execution of mingru() using the Triton IntScan kernel."""
+    ks = kd + 6
     e = consts['E'][x]
     h = qshr(e @ consts['We'].T + consts['be'], ke).clamp(-127, 127)
     for l in range(1, layers + 1):
         prev = F.pad(h[:, :-1], (0, 0, 1, 0))
         rin = (h + qshr(consts[f'mp{l}'] * (prev - h), 7)).clamp(-127, 127)
-        z = qshr(rin @ consts[f'Wz{l}'].T + consts[f'bz{l}'], kd).clamp(0, 128)
-        c = qshr(rin @ consts[f'Wc{l}'].T + consts[f'bc{l}'], kd).clamp(-127, 127)
+        z = qshr((rin @ consts[f'Wz{l}'].T) * consts[f's_Wz{l}'] + consts[f'bz{l}'], ks).clamp(0, 128)
+        c = qshr((rin @ consts[f'Wc{l}'].T) * consts[f's_Wc{l}'] + consts[f'bc{l}'], ks).clamp(-127, 127)
         s = _IntScan.apply(z, c)
         xm = (h + s).clamp(-127, 127)
         prev2 = F.pad(xm[:, :-1], (0, 0, 1, 0))
         fin = (xm + qshr(consts[f'mq{l}'] * (prev2 - xm), 7)).clamp(-127, 127)
-        g = qshr(fin @ consts[f'Wg{l}'].T + consts[f'bg{l}'], kd).clamp(0, 127)
-        v = qshr(fin @ consts[f'Wv{l}'].T + consts[f'bv{l}'], kd).clamp(-127, 127)
+        g = qshr((fin @ consts[f'Wg{l}'].T) * consts[f's_Wg{l}'] + consts[f'bg{l}'], ks).clamp(0, 127)
+        v = qshr((fin @ consts[f'Wv{l}'].T) * consts[f's_Wv{l}'] + consts[f'bv{l}'], ks).clamp(-127, 127)
         fm = qshr(g * v, 7)
-        o = qshr(fm @ consts[f'Wo{l}'].T + consts[f'bo{l}'], kd)
+        o = qshr((fm @ consts[f'Wo{l}'].T) * consts[f's_Wo{l}'] + consts[f'bo{l}'], ks)
         h = (xm + o).clamp(-127, 127)
-    return h @ consts['Wy'].T + consts['by']
+    return qshr((h @ consts['Wy'].T) * consts['s_Wy'], 6) + consts['by']
 
 
 def export(consts, program):
@@ -353,12 +380,11 @@ def main():
         consts, program, fast_cfg = mingru(args.units, args.levels, args.layers, args.embed or 32)
     else:
         consts, program, fast_cfg = *gru(args.units, args.levels, args.loops, args.embed or 64), None
-    scale = {name: s for name, (s, _) in consts.items()}
+    spec = {name: s for name, (s, _) in consts.items()}
     latent = {name: p.to(device).requires_grad_() for name, (_, p) in consts.items()}
-    nonneg = {name for name in consts if name.startswith(('mp', 'mq'))}
 
     def quantized():
-        return {name: ste(p * scale[name], (p * scale[name]).round()) for name, p in latent.items()}
+        return {name: quantize_param(p, spec[name]) for name, p in latent.items()}
 
     def forward(q, x):
         if fast_cfg and triton is not None and device == 'cuda':
@@ -388,7 +414,8 @@ def main():
         schedule.step()
         with torch.no_grad():
             for name, p in latent.items():
-                p.clamp_(0 if name in nonneg else -1, 1)
+                s = spec[name]
+                p.clamp_(0 if isinstance(s, tuple) and s[0] == 'nonneg' else -1, 1)
             if step % 500 == 0 or step == args.steps - 1:
                 held = sum(loss(valid).item() for _ in range(10)) / 10
                 print(f'step {step}: train {bits.item():.3f}, valid {held:.3f} bits per byte', flush=True)
