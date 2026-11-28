@@ -28,7 +28,7 @@ import torch
 
 import gpu
 import train
-from compile import VECTOR, bits
+from compile import bits, vector_lanes
 from ref import Model
 
 ROOT = Path(__file__).parent
@@ -134,7 +134,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     models = [measure_model(p, args.valid) for p in args.models]  # one at a time, since they are timed
     with ProcessPoolExecutor(BUILDS) as pool:
-        chips = list(pool.map(measure_chip, *zip(*[(p, n, min(n, VECTOR)) for p in args.models for n in args.lanes])))
+        chips = list(pool.map(measure_chip, *zip(*[(p, n, vector_lanes(n)) for p in args.models for n in args.lanes])))
     (ROOT / 'BENCH.md').write_text(
         '# Bench\n\n'
         + paragraph('What the compiler makes of each model, written by `python bench.py`. Every chip and '

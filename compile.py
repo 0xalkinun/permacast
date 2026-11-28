@@ -27,7 +27,14 @@ from ref import Model
 
 SIGN = {'add': '+', 'sub': '-', 'mul': '*'}
 ELEMENTWISE = ('add', 'sub', 'mul', 'shr', 'clamp')
-VECTOR = 4  # vector lanes unless given: more cost much and gain little next to matrix lanes
+VECTOR = 4  # minimum default vector lanes (up to matrix lanes)
+BANK = 32   # matrix lanes per replicated control/operand bank
+
+
+def vector_lanes(matrix):
+    """Default vector lanes: at least 4 (up to matrix), and at least matrix // 64
+    so the store engine keeps up with 64-column matrices at 512 and 1,024 lanes."""
+    return max(min(matrix, VECTOR), matrix // 64)
 
 
 def bits(lo, hi):
@@ -42,8 +49,8 @@ def index(n):
 
 def compile(m, matrix=1, vector=None):
     """The files of the circuit for a model, with its matrix and vector lanes:
-    permacast.v and a .hex file per constant."""
-    L, V = matrix, vector or min(matrix, VECTOR)
+    permacast.v and a .hex file per constant (mat.hex for all matmul matrices)."""
+    L, V = matrix, vector or vector_lanes(matrix)
     lv = V.bit_length() - 1
     assert L == 1 << L.bit_length() - 1 and V == 1 << lv, 'lanes must be powers of two'
     assert V <= L, 'there must be no more vector lanes than matrix lanes'
@@ -314,7 +321,7 @@ def compile(m, matrix=1, vector=None):
         writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops)
                               if o[1] in slot and slot[o[1]] == s and i != stored.get(o[1]))
         if has_mat:
-            elem = lambda p: f'outs[{p * A} +: {sw}]' if sw <= A else f"{{{sw - A}'d0, outs[{p * A} +: {A}]}}"
+            elem = lambda p: f'outs_w[{p * A} +: {sw}]' if sw <= A else f"{{{sw - A}'d0, outs_w[{p * A} +: {A}]}}"
             packed = ', '.join(elem(p) for p in reversed(range(V)))
             reads.append(f'        if (left != 0 && dest == {sid[s]}) m_{s}[oa[{index(sd) - 1}:0]] <= {{{packed}}};')
         if writers:
@@ -334,11 +341,37 @@ def compile(m, matrix=1, vector=None):
             cases.append(f'            {i}: begin {read}end')
         if result != '0':
             results.append(f'                {i}: r = {result};')
-    # A weight of up to three bits multiplies by adding t3 shifted by each of its
-    # bits, the top one negative, so that the matrix lanes need no multipliers.
-    shifted = [f"(w3[p*{M} + {b}] ? t3{f' <<< {b}' if b else ''} : {A}'sd0)" for b in range(M)]
-    product = (f'$signed(w3[p*{M} +: {M}]) * t3' if M > 3 else
-               ' + '.join(shifted[:-1] or [f"{A}'sd0"]) + f' - {shifted[-1]}')
+    # Matrix lanes are grouped into banks of B lanes in a keep_hierarchy
+    # submodule so replicated operand/control registers stay unmerged and
+    # fanout stays O(1) at 512 and 1,024 lanes. Weights of up to three bits
+    # reduce to one mux and one add/sub per lane using precomputed 3*t.
+    B = min(L, BANK)
+    G = L // B
+    if M <= 3:
+        if M == 1:
+            mag_line = f"        wire [{A - 1}:0] term = w[0] ? ~bt3 : {A}'d0;"
+            sub = 'w[0]'
+        elif M == 2:
+            mag_line = (f"        wire signed [{A - 1}:0] mag = w[0] ? bt3 : (w[1] ? bt3 <<< 1 : {A}'sd0);\n"
+                        f'        wire [{A - 1}:0] term = w[1] ? ~mag : mag;')
+            sub = 'w[1]'
+        else:
+            mag_line = (f"        wire signed [{A - 1}:0] mag = w[1:0] == 2'd0 ? (w[2] ? bt3 <<< 2 : {A}'sd0) : "
+                        f"w[1:0] == (w[2] ? 2'd3 : 2'd1) ? bt3 : w[1:0] == 2'd2 ? bt3 <<< 1 : bt3x;\n"
+                        f'        wire [{A - 1}:0] term = w[2] ? ~mag : mag;')
+            sub = 'w[2]'
+        mac_body = (f'{mag_line}\n'
+                    f"        wire [{A - 1}:0] acc = bzero3 ? {A}'d0 : b_accs[p*{A} +: {A}];\n"
+                    f'        wire [{A}:0] sum = {{acc, {sub}}} + {{term, {sub}}};\n'
+                    f'        assign b_sums[p*{A} +: {A}] = sum[{A}:1];')
+    else:
+        acc_expr = f"(bzero3 ? {A}'sd0 : $signed(b_accs[p*{A} +: {A}]))"
+        mac_body = f'        assign b_sums[p*{A} +: {A}] = {acc_expr} + $signed(w) * bt3;'
+    ta3_wire = f'    wire signed [{A - 1}:0] ta3 = ta + (ta <<< 1);\n' if M == 3 else ''
+    ta3_port = f'    input signed [{A - 1}:0] ta3,\n' if M == 3 else ''
+    ta3_arg = ' ta3,' if M == 3 else ''
+    bt3x_decl = f'    reg signed [{A - 1}:0] bt3x;\n' if M == 3 else ''
+    bt3x_assign = ' bt3x <= ta3;' if M == 3 else ''
     # For argmax, a tournament between the lanes of u3, a round a tick, in which
     # the first of equal elements wins and lanes past the end of the last word
     # come last. Each entrant carries the index of its element, and whether it
@@ -387,7 +420,7 @@ module permacast (
     reg [{N - 1}:0] i, j, i1, i2, i3, j1, j2, j3, o;
     reg [{K - 1}:0] k;
     reg [{T}:1] v, put;
-    reg run, zero3, keep3;
+    reg run, zero3;
     integer s;
     reg signed [{W - 1}:0] t3;
     reg [{L * M - 1}:0] w3;
@@ -401,9 +434,10 @@ module permacast (
     wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or ''})" for n in range(V))};
     wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};
 
-    // The store engine: left words of outs, the sums of a row of the matrix
+    // The store engine: left words of outs_w, the sums of a row of the matrix
     // lanes, to store at word oa of RAM slot dest.
-    reg [{L * A - 1}:0] outs;
+    wire [{L * A - 1}:0] outs_w;
+    wire [{L * A - 1}:0] outs_next = outs_w >> {V * A};
     reg [{index(S + 1) - 1}:0] left;
     reg [{N - 1}:0] oa;
     reg [{S_BITS - 1}:0] dest;
@@ -444,22 +478,23 @@ module permacast (
 {nl.join(reads)}
     end
 
-    // The matrix lanes. Each adds the product of its weight and t3 to its sum
-    // in sums, which begins again at column 0, and full holds it, or past the
-    // matrix the sum kept in accs. When a row is done, outs takes the sums, and
-    // the store engine stores them a word a tick while the lanes go on. Nothing
-    // waits for it: what reads a vector reads it in order, a word a tick at most,
-    // so never reaches a word before it is stored.
-    reg [{L * A - 1}:0] accs;
-    wire [{L * A - 1}:0] sums, full = keep3 ? accs : sums;
-    genvar p;
-    generate for (p = 0; p < {L}; p = p + 1) begin : mac
-        assign sums[p*{A} +: {A}] = (zero3 ? {A}'sd0 : $signed(accs[p*{A} +: {A}])) + {product};
+    // The matrix lanes, split into banks of {B} in keep_hierarchy submodules so
+    // broadcast operand and control fanout stays O(1) at 512 and 1,024 lanes.
+    wire signed [{A - 1}:0] ta = t;
+{ta3_wire}    wire zero2 = j2 == 0, keep2 = j2 > jend;
+    wire v2 = 3 <= 2 + deep && v[2], put2 = v2 && put[2] && mat;
+    wire shift_next = {"(put[3] && mat) ? 1'b1 : (left > 1)" if S > 1 else "1'b0"};
+    genvar b, p;
+    generate for (b = 0; b < {G}; b = b + 1) begin : bank
+        permacast_bank u (
+            clk, rst, zero2, keep2, v2, put2, shift_next,
+            ta,{ta3_arg} w3[b*{B * M} +: {B * M}],
+            outs_next[b*{B * A} +: {B * A}], outs_w[b*{B * A} +: {B * A}]
+        );
     end endgenerate
     always @(posedge clk) begin
-        if (v[3]) accs <= full;
-        if (left != 0) begin outs <= outs >> {V * A}; oa <= oa + 1; left <= left - 1; end
-        if (put[3] && mat) begin outs <= full; oa <= i3 * {S}; left <= {S}; dest <= wslot; end
+        if (left != 0) begin oa <= oa + 1; left <= left - 1; end
+        if (put[3] && mat) begin oa <= i3 * {S}; left <= {S}; dest <= wslot; end
         if (rst) left <= 0;
     end
 
@@ -489,7 +524,7 @@ module permacast (
         for (s = 2; s <= {T}; s = s + 1) begin  // only as far as the stage of the results of op
             v[s] <= s <= 2 + deep && v[s - 1]; put[s] <= s <= 2 + deep && put[s - 1];
         end
-        i1 <= i; i2 <= i1; i3 <= i2; j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0; keep3 <= j2 > jend;
+        i1 <= i; i2 <= i1; i3 <= i2; j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0;
         t3 <= t; w3 <= {'mat_d' if mats else '0'}; u3 <= u; tail3 <= tail;
         if (put[2 + deep]) o <= o + 1;
         if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end
@@ -510,6 +545,33 @@ module permacast (
     assign ready = op == {first} && !run && v == 0 && left == 0;
     assign valid = v[3] && op == {emit};
     assign y = t3;
+endmodule
+
+(* keep_hierarchy *)
+module permacast_bank (
+    input clk, rst, zero2, keep2, v2, put2, shift_next,
+    input signed [{A - 1}:0] ta,
+{ta3_port}    input [{B * M - 1}:0] bw3,
+    input [{B * A - 1}:0] shift_in,
+    output reg [{B * A - 1}:0] b_outs
+);
+    reg signed [{A - 1}:0] bt3;
+{bt3x_decl}    reg bzero3, bkeep3, bv3, bput3, bshift;
+    reg [{B * A - 1}:0] b_accs;
+    wire [{B * A - 1}:0] b_sums, b_full = bkeep3 ? b_accs : b_sums;
+    genvar p;
+    generate for (p = 0; p < {B}; p = p + 1) begin : mac
+        wire [{M - 1}:0] w = bw3[p*{M} +: {M}];
+{mac_body}
+    end endgenerate
+    always @(posedge clk) begin
+        bt3 <= ta;{bt3x_assign}
+        bzero3 <= zero2; bkeep3 <= keep2; bv3 <= v2; bput3 <= put2; bshift <= shift_next;
+        if (bv3) b_accs <= b_full;
+        if (bshift) b_outs <= shift_in;
+        if (bput3) b_outs <= b_full;
+        if (rst) begin bv3 <= 0; bput3 <= 0; bshift <= 0; end
+    end
 endmodule
 '''
     files = {'permacast.v': verilog}

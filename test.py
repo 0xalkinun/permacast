@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from compile import vector_lanes
 from ref import Model
 
 ROOT = Path(__file__).parent
@@ -170,11 +171,13 @@ out c
 ''', [0, 1, 1, 0, 1, 0], 1, (8, 1)),
 ]
 
+assert [vector_lanes(n) for n in (1, 2, 4, 32, 256, 512, 1024)] == [1, 2, 4, 4, 4, 8, 16]
+
 rng = np.random.default_rng(0)
 models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
 chips = [random_model(rng, 'pick') for _ in range(3)]
 with ThreadPoolExecutor() as pool:  # each check runs tools of its own, so they can run at once
-    lanes = [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2  # matrix and vector lanes
+    lanes = [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2), (1, 1), (2, 1), (8, 1), (4, 1), (64, 4), (8, 2)]
     checks = [pool.submit(outputs, *m, n) for m, n in zip(models, lanes)]
     checks += [pool.submit(outputs, *e) for e in EDGE]
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
