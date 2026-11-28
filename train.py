@@ -383,6 +383,7 @@ def main():
         bits = loss(train)
         optimizer.zero_grad()
         bits.backward()
+        torch.nn.utils.clip_grad_norm_(latent.values(), 1.0)
         optimizer.step()
         schedule.step()
         with torch.no_grad():
