@@ -2,12 +2,13 @@
 
 python compile.py model.pc out [matrix lanes [vector lanes]]    writes to out
 
-The circuit keeps every constant in a read-only memory and every vector in a
-memory of its own, each as wide as the bounds of its values require. It runs
-the operations of the model in order. A vector that only elementwise
-operations make and read has no memory or operation of its own: each vector
-lane computes it in a pipeline of registers, one operation a tick, and the
-operation that reads it stores its results as many ticks later.
+The circuit packs all constant matrices for matmul into one read-only memory
+and shares vector memories across vectors whose lifetimes do not overlap, each
+as wide as the bounds of its values require. It runs the operations of the model
+in order. A vector that only elementwise operations make and read has no memory
+or operation of its own: each vector lane computes it in a pipeline of
+registers, one operation a tick, and the operation that reads it stores its
+results as many ticks later.
 
 Its lanes work side by side, in two kinds, each a power of two. Matrix lanes
 only multiply and add: each sums a row of a matrix product, a weight a tick,
@@ -99,17 +100,117 @@ def compile(m, matrix=1, vector=None):
     mats = [n for n in layout if layout[n] == 'matmul']
     M = max([width[n] for n in mats] + [1])  # every matrix for matmul is stored this wide
     width.update({n: M for n in mats})
+    mat_offset, mat_rows = {}, 0
+    for n in mats:
+        mat_offset[n] = mat_rows
+        mat_rows += len(const[n])
+    mat_data = np.concatenate([const[n] for n in mats]) if mats else None
+    mat_hex = 'mat.hex' if 'mat' not in const or layout['mat'] == 'matmul' else '0_mat.hex'
+
+    # Pack non-constant vectors whose lifetimes do not overlap into shared RAM
+    # slots, and alias a state's next value onto the state when it is safe to
+    # update in place and skip the copy.
+    sources = {}
+    for y, op, args in m.code:
+        direct = {a for a in args if isinstance(a, str) and a != m.input}
+        sources[y] = set().union(*(sources[a] if a in inline else {a} for a in direct)) if op in ELEMENTWISE else direct
+    step_ops = [('rand', y, set()) for y in m.rand]
+    step_ops += [(op, y, sources[y]) for y, op, _ in m.code if y not in inline]
+    step_ops.append(('out', None, {m.output}))
+    step_ops += [('next', h, {a}) for h, a in m.next.items()]
+    born = {y: i for i, (op, y, _) in enumerate(step_ops) if y is not None and op != 'next'}
+    uses = {n: [i for i, (_, _, r) in enumerate(step_ops) if n in r] for n in layout}
+    op_kind = {y: op for op, y, _ in step_ops if y is not None and op != 'next'}
+
+    # States updated in place: h is never read after a is computed, and if a
+    # reads h it does so one aligned word at a time.
+    in_place, claimed = {}, set()
+    for h, a in m.next.items():
+        if a in m.state or a in m.const or a in claimed:
+            continue
+        k = born[a]
+        if any(u > k for u in uses[h]):
+            continue
+        if h in step_ops[k][2] and op_kind[a] not in (*ELEMENTWISE, 'take'):
+            continue
+        in_place[h] = a
+        claimed.add(a)
+
+    # Recompute step uses with eliminated next ops dropped, then build exact
+    # live intervals [start, end] for each RAM vector.
+    active = [(op, y, r) for op, y, r in step_ops if not (op == 'next' and y in in_place)]
+    P = len(active)
+    born = {y: i for i, (op, y, _) in enumerate(active) if y is not None and op != 'next'}
+    uses = {n: [i for i, (_, _, r) in enumerate(active) if n in r] for n in layout}
+    next_at = {h: i for i, (op, h, _) in enumerate(active) if op == 'next'}
+    intervals = {}  # vector -> list of (start, end, is_matmul, in_place_writer)
+    for h in m.state:
+        segs = [(-1, max(uses[h], default=-1), False, False)]
+        if h in next_at:
+            segs.append((next_at[h], P, False, False))
+        intervals[h] = segs
+    for n in [n for n, how in layout.items() if how == 'vector' and n not in m.const and n not in m.state]:
+        end = P if n in claimed else max(uses[n], default=born[n])
+        intervals[n] = [(born[n], end, op_kind[n] == 'matmul', op_kind[n] in (*ELEMENTWISE, 'take'))]
+
+    def compatible(segs_a, segs_b):
+        for b1, d1, mm1, ip1 in segs_a:
+            for b2, d2, mm2, ip2 in segs_b:
+                if d1 < b2 or d2 < b1:
+                    continue
+                if d1 == b2 and ip2 and not mm1:
+                    continue
+                if d2 == b1 and ip1 and not mm2:
+                    continue
+                return False
+        return True
+
+    slots, slot, slot_segs, s_depth, s_width = [], {}, {}, {}, {}
+
+    def assign(n, s):
+        if s not in slot_segs:
+            slots.append(s)
+            slot_segs[s], s_depth[s], s_width[s] = [], 0, 0
+        slot[n] = s
+        slot_segs[s].extend(intervals[n])
+        s_depth[s] = max(s_depth[s], depth[n])
+        s_width[s] = max(s_width[s], width[n])
+
+    for h in m.state:
+        assign(h, h)
+    for h, a in in_place.items():
+        assign(a, h)
+    temps = [n for n in intervals if n not in slot]
+    for n in sorted(temps, key=lambda n: (width[n], depth[n]), reverse=True):
+        best, best_cost = None, depth[n] * width[n]
+        for s in slots:
+            if not compatible(intervals[n], slot_segs[s]):
+                continue
+            cost = max(s_depth[s], depth[n]) * max(s_width[s], width[n]) - s_depth[s] * s_width[s]
+            if cost < best_cost:
+                best, best_cost = s, cost
+        assign(n, best or n)
+
+    sid = {s: i + 1 for i, s in enumerate(slots)}
+    S_BITS = index(len(slots) + 1)
+
     W = max(width[n] for n in layout)  # the widest value in memory
     A = max([width[y] for y, op, _ in m.code if op == 'matmul'] + [1])  # the widest sum
     X = index(m.range[m.input][1] + 1)
-    K = index(max([depth[n] for n in layout if layout[n] in ('row', 'matmul')] + [1]))
+    K = index(max([mat_rows] + [depth[n] for n in layout if layout[n] == 'row'] + [1]))
     J2 = f'j2[{lv - 1}:0]' if lv else '0'  # the vector lane of column j2
     LV = max(lv, 1)  # the width of an index into a word of a vector
+
+    def mem(n):
+        return slot[n] if n in slot else n
+
+    def stride(n):
+        return s_width[slot[n]] if n in slot else width[n]
 
     def lane(n, p):
         """Element p of word d from memory n, or of the vector n the lane computes."""
         w = width[n]
-        return f'v_{n}' if n in inline else f'$signed(d_{n}[{p}*{w} +: {w}])'
+        return f'v_{n}' if n in inline else f'$signed(d_{mem(n)}[{p}*{stride(n)} +: {w}])'
 
     # Each operation of the circuit: (comment, destination, rows, columns, what it
     # reads, the result of vector lane p, the column of the last product of a
@@ -152,12 +253,12 @@ def compile(m, matrix=1, vector=None):
             operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
         elif op == 'matmul':  # a row of the matrix lanes takes at least the S ticks the store engine needs
             b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
-            read = f'a = j >> {lv}; t = {lane(b, J2)}; w = d_{a}; '
+            read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J2)}; "
             stored[y] = len(ops)
             operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
         elif op == 'take':  # each vector lane reads its own copy of the table
             b, i = rest[0], min(width[rest[0]], index(size[a]))  # the index, from the low bits of an element of b
-            lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{b}[p*{width[b]} +: {i}]];')
+            lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{mem(b)}[p*{stride(b)} +: {i}]];')
             operation(comment, y, rows, 1, '', f'q_{a}', late=1)
         elif op == 'argmax':  # a word a tick, against best, the largest element so far, in ix
             n = size[a]
@@ -184,35 +285,50 @@ def compile(m, matrix=1, vector=None):
     emit = len(ops)
     operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J2)}; ', late=1)
     for h, a in m.next.items():
-        operation(f'next {h} {a}', h, words(size[h]), 1, '', lane(a, 'p'))
-    N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values()) + [V + 1]))
+        if h not in in_place:
+            operation(f'next {h} {a}', h, words(size[h]), 1, '', lane(a, 'p'))
+    N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values()) + list(s_depth.values()) + [V + 1]))
 
     memories, reads, wires, packs, tables, fixed, cases, results = [], [], [], [], [], [], [], []
+    if mats:
+        memories.append(f'    reg [{L * M - 1}:0] mat_m [0:{mat_rows - 1}], mat_q, mat_d;')
+        memories.append(f'    initial $readmemh("{mat_hex}", mat_m);')
+        reads.append(f'        mat_q <= mat_m[k[{index(mat_rows) - 1}:0]]; mat_d <= mat_q;')
     for n, how in layout.items():
-        w, address = width[n], {'vector': 'a', 'matmul': 'k', 'row': 'k'}.get(how)
+        if how == 'matmul' or n in slot:
+            continue
+        w, address = width[n], {'vector': 'a', 'row': 'k'}[how] if how != 'table' else None
         if how == 'table':  # a copy in each vector lane
             tables.append(f'        reg signed [{w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n};\n'
                           f'        initial $readmemh("{n}.hex", m_{n});\n'
                           f'        always @(posedge clk) case (op) {" ".join(lookups[n])} endcase')
             continue
-        word = f'[{(L if how == "matmul" else V) * w - 1}:0]'
-        memories.append(f'    reg {word} m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
-        if n in const:
-            memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
+        memories.append(f'    reg [{V * w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
+        memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
         reads.append(f'        q_{n} <= m_{n}[{address}[{index(depth[n]) - 1}:0]]; d_{n} <= q_{n};')
-        if n in stored:
-            reads.append(f"        if (left != 0 && dest == {stored[n]}) m_{n}[oa[{index(depth[n]) - 1}:0]] <= "
-                         f"{{{', '.join(f'outs[{p * A} +: {w}]' for p in reversed(range(V)))}}};")
-        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops) if o[1] == n and i != stored.get(n))
+    for s in slots:
+        sw, sd = s_width[s], s_depth[s]
+        memories.append(f'    reg [{V * sw - 1}:0] m_{s} [0:{sd - 1}], q_{s}, d_{s};')
+        reads.append(f'        q_{s} <= m_{s}[a[{index(sd) - 1}:0]]; d_{s} <= q_{s};')
+        has_mat = any(slot[y] == s for y in stored)
+        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops)
+                              if o[1] in slot and slot[o[1]] == s and i != stored.get(o[1]))
+        if has_mat:
+            elem = lambda p: f'outs[{p * A} +: {sw}]' if sw <= A else f"{{{sw - A}'d0, outs[{p * A} +: {A}]}}"
+            packed = ', '.join(elem(p) for p in reversed(range(V)))
+            reads.append(f'        if (left != 0 && dest == {sid[s]}) m_{s}[oa[{index(sd) - 1}:0]] <= {{{packed}}};')
         if writers:
-            reads.append(f'        if (put[2 + deep] && ({writers})) m_{n}[o[{index(depth[n]) - 1}:0]] <= r_{n};')
-            wires.append(f'    wire [{V * w - 1}:0] r_{n};')
-            packs.append(f'        assign r_{n}[p*{w} +: {w}] = r[{w - 1}:0];')
+            prefix = 'else ' if has_mat else ''
+            reads.append(f'        {prefix}if (put[2 + deep] && ({writers})) m_{s}[o[{index(sd) - 1}:0]] <= r_{s};')
+            wires.append(f'    wire [{V * sw - 1}:0] r_{s};')
+            packs.append(f'        assign r_{s}[p*{sw} +: {sw}] = r[{sw - 1}:0];')
     T = 2 + max(o[7] for o in ops)  # the stage of the latest result
-    for i, (comment, _, rows, cols, read, result, end, lag, tail) in enumerate(ops):
+    for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
+        ws = sid[slot[y]] if y in slot else 0
         fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
                      + ('' if end is None else f"jend <= {N}'d{end}; mat <= 1; ")
                      + (f"deep <= {N}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
+                     + (f"wslot <= {S_BITS}'d{ws}; " if ws else '')
                      + f'end  // {comment}')
         if read:
             cases.append(f'            {i}: begin {read}end')
@@ -286,39 +402,39 @@ module permacast (
     wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};
 
     // The store engine: left words of outs, the sums of a row of the matrix
-    // lanes, to store at word oa of the vector that operation dest makes.
+    // lanes, to store at word oa of RAM slot dest.
     reg [{L * A - 1}:0] outs;
     reg [{index(S + 1) - 1}:0] left;
     reg [{N - 1}:0] oa;
-    reg [{index(len(ops)) - 1}:0] dest;
+    reg [{S_BITS - 1}:0] dest;
 
     // The constants of each operation, from op1, a copy of op that feeds them
     // alone, two ticks after the operation is reached and before it begins: its
     // last row and column, the column jend of the last product of a matrix, mat:
     // it is a matrix product, the ticks deep by which its results lag stage 2,
-    // and the elements less one in the last word, tail.
+    // the elements less one in the last word, tail, and the RAM slot wslot it
+    // writes.
     reg [{N - 1}:0] imax, jmax, jend, deep;
     reg [{LV - 1}:0] tail;
+    reg [{S_BITS - 1}:0] wslot;
     reg [{index(len(ops)) - 1}:0] op1;
     reg mat;
     always @(posedge clk) begin
         op1 <= op;
-        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;
+        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0; wslot <= 0;
         case (op1)
 {nl.join(fixed)}
         endcase
     end
 
     // What each operation reads: the word a, the first word base of its matrix,
-    // and from d, t, an element, w, the word of its matrix for matmul, and u, the
-    // word for argmax.
+    // and from d, t, an element, and u, the word for argmax.
     reg [{N - 1}:0] a;
     reg [{K - 1}:0] base;
     reg signed [{W - 1}:0] t;
-    reg [{L * M - 1}:0] w;
     reg [{V * W - 1}:0] u;
     always @* begin
-        a = i; base = 0; t = 0; w = 0; u = 0;
+        a = i; base = 0; t = 0; u = 0;
         case (op)
 {nl.join(cases)}
         endcase
@@ -343,7 +459,7 @@ module permacast (
     always @(posedge clk) begin
         if (v[3]) accs <= full;
         if (left != 0) begin outs <= outs >> {V * A}; oa <= oa + 1; left <= left - 1; end
-        if (put[3] && mat) begin outs <= full; oa <= i3 * {S}; left <= {S}; dest <= op; end
+        if (put[3] && mat) begin outs <= full; oa <= i3 * {S}; left <= {S}; dest <= wslot; end
         if (rst) left <= 0;
     end
 
@@ -374,7 +490,7 @@ module permacast (
             v[s] <= s <= 2 + deep && v[s - 1]; put[s] <= s <= 2 + deep && put[s - 1];
         end
         i1 <= i; i2 <= i1; i3 <= i2; j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0; keep3 <= j2 > jend;
-        t3 <= t; w3 <= w; u3 <= u; tail3 <= tail;
+        t3 <= t; w3 <= {'mat_d' if mats else '0'}; u3 <= u; tail3 <= tail;
         if (put[2 + deep]) o <= o + 1;
         if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end
         if (v[2] && ({draws})) g <= gs[32 * (v[1] ? {V - 1} : tail) +: 32];  // as many draws as lanes took
@@ -386,18 +502,23 @@ module permacast (
             if (j == jmax) begin i <= i + 1; run <= i != imax; end
         end else if (v[2 + deep] && !v[1 + deep])  // the last result is being stored
             op <= op == {len(ops) - 1} ? {first} : op + 1;
-        else if (v == 0 && op1 == op && (op != {first} || start)) begin  // begin the operation
+        else if (v == 0 && op1 == op && (op != {first} || start) && (left == 0 || dest != wslot)) begin  // begin
             i <= 0; j <= 0; k <= base; o <= 0; run <= 1;
         end
     end
 
-    assign ready = op == {first} && !run && v == 0;
+    assign ready = op == {first} && !run && v == 0 && left == 0;
     assign valid = v[3] && op == {emit};
     assign y = t3;
 endmodule
 '''
     files = {'permacast.v': verilog}
+    if mat_data is not None:
+        files[mat_hex] = '\n'.join(f'{sum((v & (1 << M) - 1) << p * M for p, v in enumerate(row)):x}'
+                                   for row in mat_data.tolist()) + '\n'
     for n, c in const.items():
+        if layout[n] == 'matmul':
+            continue
         w = width[n]
         files[f'{n}.hex'] = '\n'.join(f'{sum((v & (1 << w) - 1) << p * w for p, v in enumerate(row)):x}'
                                       for row in c.tolist()) + '\n'

@@ -132,12 +132,51 @@ def chip(text, data, seed, lanes):
     assert len(written) == 20
 
 
+# Edge cases for ROM/RAM packing: no matmul + constant named mat + shared next,
+# and an unused matmul followed immediately by a vector op reusing its slot.
+EDGE = [
+    ('''permacast 0
+in x 2
+state a 2 -9 9
+state b 2 -9 9
+const mat 2 2
+3 -2
+-4 5
+row e mat x
+add s a e
+add t s b
+clamp c t -9 9
+next a c
+next b c
+out c
+''', [0, 1, 1, 0, 1], 1, (4, 2)),
+    ('''permacast 0
+in x 2
+state h 4 -50 50
+const E 2 4
+1 2 -1 0
+-2 1 0 3
+const W 4 4
+1 0 -1 1
+0 1 1 -1
+-1 1 0 1
+1 -1 1 0
+row e E x
+matmul dead W e
+add s e h
+clamp c s -50 50
+next h c
+out c
+''', [0, 1, 1, 0, 1, 0], 1, (8, 1)),
+]
+
 rng = np.random.default_rng(0)
 models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
 chips = [random_model(rng, 'pick') for _ in range(3)]
 with ThreadPoolExecutor() as pool:  # each check runs tools of its own, so they can run at once
     lanes = [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2  # matrix and vector lanes
     checks = [pool.submit(outputs, *m, n) for m, n in zip(models, lanes)]
+    checks += [pool.submit(outputs, *e) for e in EDGE]
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()
