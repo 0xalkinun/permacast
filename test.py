@@ -91,11 +91,11 @@ def random_model(rng, out=None):
     weights = int(rng.choice([1, 3, 9, 100]))  # the matrices for matmul share a range
     return '\n'.join([
         'permacast 0', f'in x {i}', f'state h {n} -100 100', f'state o {m} -9 9',
-        *const('E', i, m), *const('W', n, m, high=weights), *const('U', n, n, high=weights),
-        *const('b', n), *const('V', m, n, high=weights), *const('T', 8),
+        *const('E', i, m), *const('W', n, m, high=weights), *const('R', n, n, high=weights),
+        *const('U', n, n, high=weights), *const('b', n), *const('V', m, n, high=weights), *const('T', 8),
         f'rand dice {m} 3', f'rand coin {n} 1',  # coin is never read, but still drawn
-        'row e E x', 'matmul p W e', 'matmul q U h', 'add s p q', 'mul t s b', 'shr u t 3',
-        'sub v u h', 'clamp w v -100 100', 'next h w', 'matmul y V w', 'take luck T dice',
+        'row e E x', 'matmul p W e', 'matmul r R p', 'matmul q U h', 'add s r q', 'mul t s b',
+        'shr u t 3', 'sub v u h', 'clamp w v -100 100', 'next h w', 'matmul y V w', 'take luck T dice',
         'add lucky y luck', 'argmax pick luck', 'mul z lucky o', 'shr f z 2', 'clamp c f -9 9',
         'next o c', f'out {out or rng.choice(["lucky", "pick", "o", "e"])}',
     ]) + '\n', rng.integers(0, i, 20).tolist(), int(rng.integers(2**32))
@@ -105,7 +105,7 @@ def random_model(rng, out=None):
 # every output.
 rng = np.random.default_rng(0)
 models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
-for (text, data, seed), lanes in zip(models, [(1, 1), (2, 1), (2, 2), (4, 1), (4, 4), (8, 2)] * 2):
+for (text, data, seed), lanes in zip(models, [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2):
     model = Model(text, seed)
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
     assert cpu(text, data, seed) == expected, text

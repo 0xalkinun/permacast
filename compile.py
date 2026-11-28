@@ -11,10 +11,10 @@ operation that reads it stores its results as many ticks later.
 
 Its lanes work side by side, in two kinds, each a power of two. Matrix lanes
 only multiply and add: each sums a row of a matrix product, a weight a tick,
-then hands its sum to the vector lanes, which do everything else and are no
-more in number. A word of a vector holds an element for each vector lane, and
-every operation takes a tick per word, except the output, which takes a tick
-per element.
+then goes on to the next while a store engine stores the sums. Vector lanes
+do everything else, and are no more in number. A word of a vector holds an
+element for each vector lane, and every operation takes a tick per word,
+except the output, which takes a tick per element.
 """
 import sys
 from math import prod
@@ -93,6 +93,7 @@ def compile(m, matrix=1, vector=None):
 
     const = {n: contents(n) for n in layout if n in m.const}
     depth = {n: len(const[n]) if n in const else words(size[n]) for n in layout}
+    depth.update({y: words(size[y], L) * S for y, op, _ in m.code if op == 'matmul'})  # whole rows of sums
     width = {n: bits(*m.range[n]) for n in m.range}
     mats = [n for n in layout if layout[n] == 'matmul']
     M = max([width[n] for n in mats] + [1])  # every matrix for matmul is stored this wide
@@ -112,8 +113,8 @@ def compile(m, matrix=1, vector=None):
     # Each operation of the circuit: (comment, destination, rows, columns, columns
     # of the last row, what it reads, the result of vector lane p, the column of
     # the last product of a matrix, the ticks by which its results lag). It reads
-    # its columns one tick each, then stores one word of results, or for a matrix
-    # one word a tick from the column of its last product.
+    # its columns one tick each, then stores a word of results, or for a matrix
+    # gives its row of sums to the store engine.
     ops = []
 
     def operation(comment, y, rows, cols, read='', result='0', last=None, end=None, late=0):
@@ -141,15 +142,16 @@ def compile(m, matrix=1, vector=None):
         operation(f'rand {y} {n} {b}', y, words(n), 1, f"tail = {LV}'d{n - (words(n) - 1) * V - 1}; ",
                   f'gs[p*32 + {32 - b} +: {b}]')
     draws = ' || '.join(f'op == {i}' for i in range(first, len(ops))) or '0'
+    stored = []  # the matrix products the store engine stores
     for y, op, (a, *rest) in m.code:
         comment, rows = ' '.join(map(str, (op, y, a, *rest))), words(size[y])
         if op == 'row':
             operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
-        elif op == 'matmul':  # each row of matrix lanes sums its columns, then fills up to S words
-            cols, groups = size[rest[0]], words(size[y], L)
-            read = f'a = j >> {lv}; t = {lane(rest[0], J2)}; w = d_{a}; '
-            operation(comment, y, groups, cols + S - 1, read, f'$signed(full[p*{A} +: {A}])',
-                      cols + rows - (groups - 1) * S - 1, cols - 1, 1)
+        elif op == 'matmul':  # each row of matrix lanes sums its columns, at least S, for the store engine
+            b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
+            read = f'a = j >> {lv}; t = {lane(b, J2)}; w = d_{a}; mat = 1; '
+            stored.append((len(ops), y))
+            operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
         elif op == 'take':  # each vector lane reads its own copy of the table
             b = rest[0]
             lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{b}[p*{width[b]} +: {min(width[b], index(size[a]))}]];')
@@ -194,7 +196,10 @@ def compile(m, matrix=1, vector=None):
         if n in const:
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
         reads.append(f'        q_{n} <= m_{n}[{address}[{index(depth[n]) - 1}:0]]; d_{n} <= q_{n};')
-        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops) if o[1] == n)
+        for i, _ in (x for x in stored if x[1] == n):
+            reads.append(f"        if (left != 0 && dest == {i}) m_{n}[oa[{index(depth[n]) - 1}:0]] <= "
+                         f"{{{', '.join(f'outs[{p * A} +: {w}]' for p in reversed(range(V)))}}};")
+        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops) if o[1] == n and (i, n) not in stored)
         if writers:
             reads.append(f'        if (put[2 + deep] && ({writers})) m_{n}[o[{index(depth[n]) - 1}:0]] <= r_{n};')
             wires.append(f'    wire [{V * w - 1}:0] r_{n};')
@@ -250,12 +255,13 @@ module permacast (
     // op: the operation in progress. i, j: the row and column being read.
     // k: the position in a matrix. run: a column is being read. v[s]: what was
     // read s ticks ago is on its way: in q at stage 1, in d at stage 2, and in
-    // t3, w3, u3 and tail3 at stage 3. put[s]: it is to be stored. j1, j2, j3:
-    // its column, at stages 1 to 3. zero3: column 0 is at stage 3. keep3: the
-    // sums kept in accs are being stored. o: the words stored so far. g: the
-    // random generator, and gs its next values, one for each vector lane.
+    // t3, w3, u3 and tail3 at stage 3. put[s]: it is to be stored, or for a
+    // matrix that its row of sums is done. i1 to i3, j1 to j3: its row and
+    // column, at stages 1 to 3. zero3: column 0 is at stage 3. keep3: it is past
+    // the matrix, so the sums stay as they are. o: the words stored so far. g:
+    // the random generator, and gs its next values, one for each vector lane.
     reg [{index(len(ops)) - 1}:0] op;
-    reg [{N - 1}:0] i, j, j1, j2, j3, o;
+    reg [{N - 1}:0] i, j, i1, i2, i3, j1, j2, j3, o;
     reg [{K - 1}:0] k;
     reg [{T}:1] v, put;
     reg run, zero3, keep3;
@@ -272,19 +278,29 @@ module permacast (
     wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or ''})" for n in range(V))};
     wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};
 
+    // The store engine: left words of outs, the sums of a row of the matrix
+    // lanes, to store at word oa of the vector that operation dest makes.
+    reg [{L * A - 1}:0] outs;
+    reg [{index(S + 1) - 1}:0] left;
+    reg [{N - 1}:0] oa;
+    reg [{index(len(ops)) - 1}:0] dest;
+
     // Each operation: its last row and column, the column jend of the last
     // product of a matrix, the ticks deep by which its results lag stage 2, the
     // word a it reads, the first word base of its matrix, the elements less one
     // in the last word, tail, and from d, t, an element it reads, w, the word of
-    // its matrix for matmul, and u, the word for argmax.
+    // its matrix for matmul, and u, the word for argmax. mat: it is a matrix
+    // product.
     reg [{N - 1}:0] imax, jmax, jend, deep, a;
     reg [{K - 1}:0] base;
     reg [{LV - 1}:0] tail;
+    reg mat;
     reg signed [{W - 1}:0] t;
     reg [{L * M - 1}:0] w;
     reg [{V * W - 1}:0] u;
     always @* begin
         imax = 0; jmax = 0; jend = ~{N}'d0; deep = 0; a = i; base = 0; tail = 0; t = 0; w = 0; u = 0;
+        mat = 0;
         case (op)
 {nl.join(cases)}
         endcase
@@ -295,16 +311,23 @@ module permacast (
     end
 
     // The matrix lanes. Each adds the product of its weight and t3 to its sum
-    // in sums, which begins again at column 0. full holds the sums being
-    // stored: those just made, then those kept in accs, which moves down a word
-    // as each word is stored.
+    // in sums, which begins again at column 0, and full holds it, or past the
+    // matrix the sum kept in accs. When a row is done, outs takes the sums, and
+    // the store engine stores them a word a tick while the lanes go on. Nothing
+    // waits for it: what reads a vector reads it in order, a word a tick at most,
+    // so never reaches a word before it is stored.
     reg [{L * A - 1}:0] accs;
     wire [{L * A - 1}:0] sums, full = keep3 ? accs : sums;
     genvar p;
     generate for (p = 0; p < {L}; p = p + 1) begin : mac
         assign sums[p*{A} +: {A}] = (zero3 ? {A}'sd0 : $signed(accs[p*{A} +: {A}])) + {product};
     end endgenerate
-    always @(posedge clk) if (v[3]) accs <= put[3] ? full >> {V * A} : full;
+    always @(posedge clk) begin
+        if (v[3]) accs <= full;
+        if (left != 0) begin outs <= outs >> {V * A}; oa <= oa + 1; left <= left - 1; end
+        if (put[3] && mat) begin outs <= full; oa <= i3 * {S}; left <= {S}; dest <= op; end
+        if (rst) left <= 0;
+    end
 
     // For argmax: the largest element of each word, from the tournament, and
     // better: it is the largest so far, which is best, at ix.
@@ -328,11 +351,11 @@ module permacast (
     end endgenerate
 
     always @(posedge clk) begin
-        v[1] <= run; put[1] <= run && (j == jmax || j >= jend);
+        v[1] <= run; put[1] <= run && j == jmax;
         for (s = 2; s <= {T}; s = s + 1) begin  // only as far as the stage of the results of op
             v[s] <= s <= 2 + deep && v[s - 1]; put[s] <= s <= 2 + deep && put[s - 1];
         end
-        j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0; keep3 <= j2 > jend;
+        i1 <= i; i2 <= i1; i3 <= i2; j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0; keep3 <= j2 > jend;
         t3 <= t; w3 <= w; u3 <= u; tail3 <= tail;
         if (put[2 + deep]) o <= o + 1;
         if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end
