@@ -5,6 +5,7 @@ python test.py    needs a C compiler and Verilator
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -55,26 +56,32 @@ subprocess.run(['cc', '-O3', '-march=native', '-fwrapv', '-o', f'{BUILD.name}/cp
 
 def cpu(text, data, seed):
     """What the CPU baseline prints for a model."""
-    Path(BUILD.name, 'model.pc').write_text(text)
-    return subprocess.run([f'{BUILD.name}/cpu', f'{BUILD.name}/model.pc', str(seed)], input=bytes(data),
-                          check=True, capture_output=True).stdout.decode()
-
-
-def simulate(text, bench, data=(), lanes=(1, 1), **settings):
-    """What a testbench writes when it runs the model, compiled with numbers of
-    lanes for matrix products and vectors, in Verilator."""
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'model.pc').write_text(text)
-        Path(tmp, 'in').write_bytes(bytes(data))
-        for command in (
-            [sys.executable, ROOT / 'compile.py', 'model.pc', '.', *map(str, lanes)],
-            ['verilator', '--binary', '-Wno-WIDTH', '-j', '0', '--top', bench[0][:-2],
-             *(ROOT / f for f in bench), 'permacast.v', '--Mdir', 'obj', '-o', 'sim'],
-            ['./obj/sim', '+in=in', '+out=out', *(f'+{k}={v}' for k, v in settings.items())],
-        ):
-            result = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
-            assert result.returncode == 0, (command, result.returncode, result.stdout + result.stderr)
-        return Path(tmp, 'out').read_text()
+        return subprocess.run([f'{BUILD.name}/cpu', f'{tmp}/model.pc', str(seed)], input=bytes(data),
+                              check=True, capture_output=True).stdout.decode()
+
+
+def simulate(text, bench, lanes, *runs):
+    """What a testbench writes on each of its runs, each the bytes it reads and
+    its settings, for a model compiled with numbers of lanes for matrix products
+    and vectors, in Verilator. The simulations are short, so the C++ that
+    Verilator writes is built without optimizing."""
+    def run(*command):
+        result = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
+        assert result.returncode == 0, (command, result.returncode, result.stdout + result.stderr)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, 'model.pc').write_text(text)
+        run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', *map(str, lanes))
+        run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+            '--top', bench[0][:-2], *(ROOT / f for f in bench), 'permacast.v', '--Mdir', 'obj', '-o', 'sim')
+        outs = []
+        for data, settings in runs:
+            Path(tmp, 'in').write_bytes(bytes(data))
+            run('./obj/sim', '+in=in', '+out=out', *(f'+{k}={v}' for k, v in settings.items()))
+            outs.append(Path(tmp, 'out').read_text())
+        return outs
 
 
 def random_model(rng, out=None):
@@ -101,27 +108,36 @@ def random_model(rng, out=None):
     ]) + '\n', rng.integers(0, i, 20).tolist(), int(rng.integers(2**32))
 
 
-# The CPU baseline and the compiled model must agree with the reference on
-# every output.
-rng = np.random.default_rng(0)
-models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
-for (text, data, seed), lanes in zip(models, [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2):
+def outputs(text, data, seed, lanes):
+    """The CPU baseline and the compiled model must agree with the reference on
+    every output."""
     model = Model(text, seed)
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
     assert cpu(text, data, seed) == expected, text
-    assert simulate(text, ['tb.v'], data, lanes, seed=seed) == expected, (lanes, text)
+    assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed})) == [expected], (lanes, text)
 
-# So must the chip, through its serial port: answering a host, and alone.
-CHIP = ['chip_tb.v', 'chip.v']
-for (text, data, seed), lanes in zip([random_model(rng, 'pick') for _ in range(3)], [(1, 1), (2, 1), (4, 2)]):
+
+def chip(text, data, seed, lanes):
+    """So must the chip, through its serial port: answering a host, and alone."""
+    bench = ['chip_tb.v', 'chip.v']
     model = Model(text, seed)
     expected = ''.join(f'{model.step(x)[0]}\n' for x in data)
-    assert simulate(text, CHIP, data, lanes, seed=seed) == expected, text
-    taken, *written = simulate(text, CHIP, (), lanes, seed=seed % 1000, loop=20).split()
+    host, alone = simulate(text, bench, lanes, (data, {'seed': seed}), ((), {'seed': seed % 1000, 'loop': 20}))
+    assert host == expected, text
+    taken, *written = alone.split()
     model, x = Model(text, int(taken)), 0
     for y in written:
         x = int(model.step(x)[0])
         assert int(y) == x, text
     assert len(written) == 20
 
+
+rng = np.random.default_rng(0)
+models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
+chips = [random_model(rng, 'pick') for _ in range(3)]
+with ThreadPoolExecutor() as pool:  # each check runs tools of its own, so they can run at once
+    checks = [pool.submit(outputs, *m, lanes) for m, lanes in zip(models, [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2)]
+    checks += [pool.submit(chip, *m, lanes) for m, lanes in zip(chips, [(1, 1), (2, 1), (4, 2)])]
+    for check in checks:
+        check.result()
 print('ok')
