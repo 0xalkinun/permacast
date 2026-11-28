@@ -296,7 +296,7 @@ def compile(m, matrix=1, vector=None):
             operation(f'next {h} {a}', h, words(size[h]), 1, '', lane(a, 'p'))
     N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values()) + list(s_depth.values()) + [V + 1]))
 
-    memories, reads, wires, packs, tables, fixed, cases, results = [], [], [], [], [], [], [], []
+    memories, reads, wires, packs, tables, fixed, wslots, cases, results = [], [], [], [], [], [], [], [], []
     if mats:
         memories.append(f'    reg [{L * M - 1}:0] mat_m [0:{mat_rows - 1}], mat_q, mat_d;')
         memories.append(f'    initial $readmemh("{mat_hex}", mat_m);')
@@ -331,12 +331,12 @@ def compile(m, matrix=1, vector=None):
             packs.append(f'        assign r_{s}[p*{sw} +: {sw}] = r[{sw - 1}:0];')
     T = 2 + max(o[7] for o in ops)  # the stage of the latest result
     for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
-        ws = sid[slot[y]] if y in slot else 0
         fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
                      + ('' if end is None else f"jend <= {N}'d{end}; mat <= 1; ")
                      + (f"deep <= {N}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
-                     + (f"wslot <= {S_BITS}'d{ws}; " if ws else '')
                      + f'end  // {comment}')
+        if y in slot:
+            wslots.append(f"            {i}: wslot <= {S_BITS}'d{sid[slot[y]]};")
         if read:
             cases.append(f'            {i}: begin {read}end')
         if result != '0':
@@ -455,9 +455,13 @@ module permacast (
     reg mat;
     always @(posedge clk) begin
         op1 <= op;
-        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0; wslot <= 0;
+        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;
         case (op1)
 {nl.join(fixed)}
+        endcase
+        wslot <= 0;  // from op, so valid on the cycle op1 == op for the store-engine hazard guard
+        case (op)
+{nl.join(wslots)}
         endcase
     end
 

@@ -169,6 +169,28 @@ clamp c s -50 50
 next h c
 out c
 ''', [0, 1, 1, 0, 1, 0], 1, (8, 1)),
+    # Store-engine hazard across an intervening short op: matmul drains for S=16
+    # ticks while a 1-word op reads it, then the next op reuses the matmul's slot.
+    ('''permacast 0
+in x 2
+state h 4 -50 50
+const E 2 4
+1 2 -1 0
+-2 1 0 3
+const W 4 4
+1 0 -1 1
+0 1 1 -1
+-1 1 0 1
+1 -1 1 0
+row e E x
+matmul m W e
+add s m h
+clamp h1 s -50 50
+next h h1
+add o e h1
+clamp y o -50 50
+out y
+''', [0, 1, 1, 0, 1, 0], 1, (64, 4)),
 ]
 
 assert [vector_lanes(n) for n in (1, 2, 4, 32, 256, 512, 1024)] == [1, 2, 4, 4, 4, 8, 16]

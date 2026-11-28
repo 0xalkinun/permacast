@@ -48,7 +48,8 @@ distillation, sparsity or weight range—as long as:
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Tiny Tapeout | *(open)* | | | | | First verified entry claims the slot |
-| ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | **1.097** | 1L 3-bit GRU, 404 units |
+| ECP5 | `mingru4-units148` | `6d3f3a6f1856` | 1,556,228 | 325,945 | **1.037** | 4L 3-bit MinGRU+shift+GLU, 148 units, 25k steps |
+| ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | 1.097 | 1L 3-bit GRU, 404 units |
 | GF180 | `levels3-units720-steps40k` | `48079bf05481` | 4,091,264 | 196,345 | **0.952** | 1L 3-bit GRU, 720 units, 40k steps |
 | K7 | *(open)* | | | | | Training first flagship candidate in #3 |
 
