@@ -18,6 +18,12 @@ import torch.nn.functional as F
 
 from ref import Model
 
+try:
+    import triton
+    import triton.language as tl
+except ImportError:
+    triton = None
+
 SCALE = 256  # the loss reads the scores as logits in units of 1/SCALE
 BATCH, TIME, RATE = 128, 256, 1e-2
 TEMPERATURE = 0.7  # below 1, the exported model favours the likeliest bytes more
@@ -37,6 +43,73 @@ out choice
 def ste(x, y):
     """The value of y with the gradient of x."""
     return x + (y - x).detach()
+
+
+def qshr(x, k):
+    d = 2**k
+    return ste(x / d, (x / d).floor())
+
+
+def shift_for(fan_in, levels):
+    """Right shift that brings a sum of fan_in products back to state scale."""
+    return max(4, round(math.log2(math.sqrt(fan_in) * levels * 0.55)))
+
+
+if triton is not None:
+    @triton.jit
+    def _scan_fwd(Z, C, H, B, L, D, BLOCK: tl.constexpr):
+        b = tl.program_id(0)
+        d = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        m = d < D
+        h = tl.zeros([BLOCK], dtype=tl.float32)
+        base = b * L * D + d
+        for t in range(L):
+            off = base + t * D
+            z = tl.load(Z + off, mask=m, other=0.0)
+            c = tl.load(C + off, mask=m, other=0.0)
+            s = tl.floor(z * (c - h) * (1.0 / 128.0))
+            h = tl.minimum(tl.maximum(h + s, -127.0), 127.0)
+            tl.store(H + off, h, mask=m)
+
+    @triton.jit
+    def _scan_bwd(Z, C, H, DH, DZ, DC, B, L, D, BLOCK: tl.constexpr):
+        b = tl.program_id(0)
+        d = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        m = d < D
+        dh_next = tl.zeros([BLOCK], dtype=tl.float32)
+        base = b * L * D + d
+        for ti in range(L):
+            t = L - 1 - ti
+            off = base + t * D
+            z = tl.load(Z + off, mask=m, other=0.0)
+            c = tl.load(C + off, mask=m, other=0.0)
+            h_prev = tl.load(H + off - D, mask=m & (t > 0), other=0.0)
+            h_pre = h_prev + tl.floor(z * (c - h_prev) * (1.0 / 128.0))
+            g = tl.load(DH + off, mask=m, other=0.0) + dh_next
+            g = tl.where((h_pre >= -127.0) & (h_pre <= 127.0), g, 0.0)
+            gs = g * (1.0 / 128.0)
+            tl.store(DZ + off, gs * (c - h_prev), mask=m)
+            tl.store(DC + off, gs * z, mask=m)
+            dh_next = g - gs * z
+
+    class _IntScan(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, z, c):
+            z, c = z.contiguous(), c.contiguous()
+            B, L, D = z.shape
+            h = torch.empty_like(z)
+            _scan_fwd[(B, triton.cdiv(D, 128))](z, c, h, B, L, D, BLOCK=128)
+            ctx.save_for_backward(z, c, h)
+            return h
+
+        @staticmethod
+        def backward(ctx, dh):
+            z, c, h = ctx.saved_tensors
+            dh = dh.contiguous()
+            B, L, D = z.shape
+            dz, dc = torch.empty_like(z), torch.empty_like(c)
+            _scan_bwd[(B, triton.cdiv(D, 128))](z, c, h, dh, dz, dc, B, L, D, BLOCK=128)
+            return dz, dc
 
 
 STEP = {  # the operations of ref.py, on batches of vectors
@@ -106,6 +179,115 @@ matmul y Wy h{loops}
     return consts, program
 
 
+def mingru(n, levels=3, layers=4, m=32):
+    """A multi-layer diagonal gated recurrence (MinGRU) with 1-byte token shift
+    and gated ReLU-GLU channel mixing. Every matmul runs across all time steps
+    in parallel during training while exporting to exact SPEC.md v0."""
+    def rand(*shape):
+        return torch.rand(shape) * 2 - 1
+
+    def weights(*shape):
+        return levels, rand(*shape) / levels
+
+    ke, kd = shift_for(m, levels), shift_for(n, levels)
+    consts = {
+        'E': (127, rand(256, m)),
+        'We': weights(n, m), 'be': (127 << ke, torch.zeros(n)),
+        'Wy': weights(256, n), 'by': (4096, torch.zeros(256)),
+    }
+    program = 'in x 256\n'
+    for l in range(1, layers + 1):
+        program += f'state h{l} {n} -127 127\nstate p{l} {n} -127 127\nstate q{l} {n} -127 127\n'
+    program += f'''\
+row e E x
+matmul x0a We e
+add x0b x0a be
+shr x0c x0b {ke}
+clamp x0 x0c -127 127
+'''
+    for l in range(1, layers + 1):
+        consts.update({
+            f'mp{l}': (128, torch.full((n,), 0.5)), f'mq{l}': (128, torch.full((n,), 0.5)),
+            f'Wz{l}': weights(n, n), f'bz{l}': (127 << kd, torch.linspace(0.03, 0.85, n)),
+            f'Wc{l}': weights(n, n), f'bc{l}': (127 << kd, torch.zeros(n)),
+            f'Wg{l}': weights(n, n), f'bg{l}': (127 << kd, torch.zeros(n)),
+            f'Wv{l}': weights(n, n), f'bv{l}': (127 << kd, torch.zeros(n)),
+            f'Wo{l}': weights(n, n), f'bo{l}': (127 << kd, torch.zeros(n)),
+        })
+        inp = f'x{l - 1}'
+        program += f'''\
+sub pd_{l} p{l} {inp}
+mul pm_{l} mp{l} pd_{l}
+shr ps_{l} pm_{l} 7
+add pt_{l} {inp} ps_{l}
+clamp xin_{l} pt_{l} -127 127
+next p{l} {inp}
+matmul z0_{l} Wz{l} xin_{l}
+add z1_{l} z0_{l} bz{l}
+shr z2_{l} z1_{l} {kd}
+clamp z_{l} z2_{l} 0 128
+matmul c0_{l} Wc{l} xin_{l}
+add c1_{l} c0_{l} bc{l}
+shr c2_{l} c1_{l} {kd}
+clamp c_{l} c2_{l} -127 127
+sub d_{l} c_{l} h{l}
+mul u_{l} z_{l} d_{l}
+shr s_{l} u_{l} 7
+add t_{l} h{l} s_{l}
+clamp h{l}n t_{l} -127 127
+next h{l} h{l}n
+add xm0_{l} {inp} h{l}n
+clamp xm_{l} xm0_{l} -127 127
+sub qd_{l} q{l} xm_{l}
+mul qm_{l} mq{l} qd_{l}
+shr qs_{l} qm_{l} 7
+add qt_{l} xm_{l} qs_{l}
+clamp fin_{l} qt_{l} -127 127
+next q{l} xm_{l}
+matmul g0_{l} Wg{l} fin_{l}
+add g1_{l} g0_{l} bg{l}
+shr g2_{l} g1_{l} {kd}
+clamp g_{l} g2_{l} 0 127
+matmul v0_{l} Wv{l} fin_{l}
+add v1_{l} v0_{l} bv{l}
+shr v2_{l} v1_{l} {kd}
+clamp v_{l} v2_{l} -127 127
+mul gv_{l} g_{l} v_{l}
+shr fm_{l} gv_{l} 7
+matmul o0_{l} Wo{l} fm_{l}
+add o1_{l} o0_{l} bo{l}
+shr o2_{l} o1_{l} {kd}
+add o3_{l} xm_{l} o2_{l}
+clamp x{l} o3_{l} -127 127
+'''
+    program += f'''\
+matmul y0 Wy x{layers}
+add y y0 by
+'''
+    return consts, program, (layers, ke, kd)
+
+
+def run_mingru(consts, x, layers, ke, kd):
+    """Exact batched execution of mingru() using the Triton IntScan kernel."""
+    e = consts['E'][x]
+    h = qshr(e @ consts['We'].T + consts['be'], ke).clamp(-127, 127)
+    for l in range(1, layers + 1):
+        prev = F.pad(h[:, :-1], (0, 0, 1, 0))
+        rin = (h + qshr(consts[f'mp{l}'] * (prev - h), 7)).clamp(-127, 127)
+        z = qshr(rin @ consts[f'Wz{l}'].T + consts[f'bz{l}'], kd).clamp(0, 128)
+        c = qshr(rin @ consts[f'Wc{l}'].T + consts[f'bc{l}'], kd).clamp(-127, 127)
+        s = _IntScan.apply(z, c)
+        xm = (h + s).clamp(-127, 127)
+        prev2 = F.pad(xm[:, :-1], (0, 0, 1, 0))
+        fin = (xm + qshr(consts[f'mq{l}'] * (prev2 - xm), 7)).clamp(-127, 127)
+        g = qshr(fin @ consts[f'Wg{l}'].T + consts[f'bg{l}'], kd).clamp(0, 127)
+        v = qshr(fin @ consts[f'Wv{l}'].T + consts[f'bv{l}'], kd).clamp(-127, 127)
+        fm = qshr(g * v, 7)
+        o = qshr(fm @ consts[f'Wo{l}'].T + consts[f'bo{l}'], kd)
+        h = (xm + o).clamp(-127, 127)
+    return h @ consts['Wy'].T + consts['by']
+
+
 def export(consts, program):
     """The text of a model, from integer constants and a program."""
     lines = ['permacast 0']
@@ -134,6 +316,7 @@ def run(model, consts, x):
 def evaluate(text, data, windows=2048, device='cuda'):
     """The bits per byte of an exported model on the first windows of the data,
     each TIME bytes long and begun from zero state."""
+    torch.backends.cuda.matmul.allow_tf32 = False
     model = Model(text.replace(CHOOSE, 'out y\n'))
     consts = {n: torch.tensor(c, dtype=torch.float, device=device) for n, c in model.const.items()}
     x = torch.from_numpy(data[:windows * (TIME + 1)].reshape(windows, TIME + 1).copy()).long()
@@ -151,21 +334,36 @@ def main():
     parser.add_argument('train')
     parser.add_argument('valid')
     parser.add_argument('out')
+    parser.add_argument('--arch', choices=['gru', 'mingru'], default='gru')
     parser.add_argument('--steps', type=int, default=20000)
     parser.add_argument('--units', type=int, default=512)
     parser.add_argument('--levels', type=int, default=1, help='weights are integers from -levels to levels')
-    parser.add_argument('--loops', type=int, default=1, help='runs of the cell on each byte')
+    parser.add_argument('--loops', type=int, default=1, help='runs of the cell on each byte (gru)')
+    parser.add_argument('--layers', type=int, default=4, help='number of layers (mingru)')
+    parser.add_argument('--embed', type=int, default=None, help='embedding width')
+    parser.add_argument('--batch', type=int, default=BATCH)
+    parser.add_argument('--rate', type=float, default=RATE)
     args = parser.parse_args()
 
     torch.manual_seed(0)
+    torch.backends.cuda.matmul.allow_tf32 = False  # TF32 would round
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     train, valid = (torch.from_numpy(np.fromfile(f, np.uint8)) for f in (args.train, args.valid))
-    consts, program = gru(args.units, args.levels, args.loops)
+    if args.arch == 'mingru':
+        consts, program, fast_cfg = mingru(args.units, args.levels, args.layers, args.embed or 32)
+    else:
+        consts, program, fast_cfg = *gru(args.units, args.levels, args.loops, args.embed or 64), None
     scale = {name: s for name, (s, _) in consts.items()}
     latent = {name: p.to(device).requires_grad_() for name, (_, p) in consts.items()}
+    nonneg = {name for name in consts if name.startswith(('mp', 'mq'))}
 
     def quantized():
         return {name: ste(p * scale[name], (p * scale[name]).round()) for name, p in latent.items()}
+
+    def forward(q, x):
+        if fast_cfg and triton is not None and device == 'cuda':
+            return run_mingru(q, x, *fast_cfg)
+        return run(model, q, x)
 
     def text(end, **more):
         consts = {name: c.long().cpu().numpy() for name, c in quantized().items()}
@@ -173,14 +371,14 @@ def main():
 
     def loss(data):
         """Bits per byte on random windows of the data."""
-        i = torch.randint(len(data) - TIME, (BATCH, 1)) + torch.arange(TIME + 1)
+        i = torch.randint(len(data) - TIME, (args.batch, 1)) + torch.arange(TIME + 1)
         x = data[i].to(device).long()
-        y = run(model, quantized(), x[:, :-1])
+        y = forward(quantized(), x[:, :-1])
         return F.cross_entropy(y.flatten(0, 1) / SCALE, x[:, 1:].flatten()) / math.log(2)
 
     model = Model(text('out y\n'))  # checks the program before any training
-    optimizer = torch.optim.Adam(latent.values(), RATE)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, RATE, total_steps=max(args.steps, 1))
+    optimizer = torch.optim.Adam(latent.values(), args.rate)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.rate, total_steps=max(args.steps, 1))
     for step in range(args.steps):
         bits = loss(train)
         optimizer.zero_grad()
@@ -188,8 +386,8 @@ def main():
         optimizer.step()
         schedule.step()
         with torch.no_grad():
-            for p in latent.values():
-                p.clamp_(-1, 1)
+            for name, p in latent.items():
+                p.clamp_(0 if name in nonneg else -1, 1)
             if step % 500 == 0 or step == args.steps - 1:
                 held = sum(loss(valid).item() for _ in range(10)) / 10
                 print(f'step {step}: train {bits.item():.3f}, valid {held:.3f} bits per byte', flush=True)
@@ -201,7 +399,7 @@ def main():
     reference = Model(open(args.out).read())
     x = valid[:1000]
     with torch.no_grad():
-        trained = run(model, quantized(), x[None].to(device).long())[0].long().cpu().numpy()
+        trained = forward(quantized(), x[None].to(device).long())[0].long().cpu().numpy()
     for b, y in zip(x, trained):
         reference.step(int(b))
         assert (reference.values['y'] == y).all(), 'reference differs'
