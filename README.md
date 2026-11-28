@@ -86,10 +86,11 @@ The file story holds the seed the chip took, then the bytes it wrote.
 
 ## Run on a board
 
-[boards](boards) puts the chip on a Sipeed Tang Mega 138K Dock, built with
-open tools as [tang-mega-138k.v](boards/tang-mega-138k.v) describes, though it
-has not been tried on a board yet. Once the board is loaded, this lets the
-chip write, and checks every byte against the reference:
+[boards](boards) puts the chip on a Sipeed Tang Mega 138K Dock
+([tang-mega-138k.v](boards/tang-mega-138k.v)) and a surplus Xilinx Kintex-7
+XC7K480T PCIe card ([k7-480t.v](boards/k7-480t.v)), though neither has been
+tried on a board yet. Once a board is loaded, this lets the chip write, and
+checks every byte against the reference:
 
     python host.py /dev/ttyUSB1 model.pc
 
