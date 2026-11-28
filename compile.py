@@ -110,15 +110,16 @@ def compile(m, matrix=1, vector=None):
         w = width[n]
         return f'v_{n}' if n in inline else f'$signed(d_{n}[{p}*{w} +: {w}])'
 
-    # Each operation of the circuit: (comment, destination, rows, columns, columns
-    # of the last row, what it reads, the result of vector lane p, the column of
-    # the last product of a matrix, the ticks by which its results lag). It reads
-    # its columns one tick each, then stores a word of results, or for a matrix
-    # gives its row of sums to the store engine.
+    # Each operation of the circuit: (comment, destination, rows, columns, what it
+    # reads, the result of vector lane p, the column of the last product of a
+    # matrix, the ticks by which its results lag, and the elements less one in
+    # the last word of a vector it draws or reads). It reads its columns one tick
+    # each, then stores a word of results, or for a matrix gives its row of sums
+    # to the store engine.
     ops = []
 
-    def operation(comment, y, rows, cols, read='', result='0', last=None, end=None, late=0):
-        ops.append((comment, y, rows, cols, last or cols, read, result, end, late))
+    def operation(comment, y, rows, cols, read='', result='0', end=None, late=0, tail=0):
+        ops.append((comment, y, rows, cols, read, result, end, late, tail))
 
     # The vectors each vector lane computes, each in a register some ticks behind
     # the reads from memory, and the registers that delay a vector to meet one
@@ -139,8 +140,7 @@ def compile(m, matrix=1, vector=None):
         operation(f'clear {h}', h, words(size[h]), 1)
     first = len(ops)
     for y, (n, b) in m.rand.items():  # lane p takes the draw gs holds for it
-        operation(f'rand {y} {n} {b}', y, words(n), 1, f"tail = {LV}'d{n - (words(n) - 1) * V - 1}; ",
-                  f'gs[p*32 + {32 - b} +: {b}]')
+        operation(f'rand {y} {n} {b}', y, words(n), 1, '', f'gs[p*32 + {32 - b} +: {b}]', tail=n - (words(n) - 1) * V - 1)
     draws = ' || '.join(f'op == {i}' for i in range(first, len(ops))) or '0'
     stored = []  # the matrix products the store engine stores
     for y, op, (a, *rest) in m.code:
@@ -149,7 +149,7 @@ def compile(m, matrix=1, vector=None):
             operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
         elif op == 'matmul':  # each row of matrix lanes sums its columns, at least S, for the store engine
             b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
-            read = f'a = j >> {lv}; t = {lane(b, J2)}; w = d_{a}; mat = 1; '
+            read = f'a = j >> {lv}; t = {lane(b, J2)}; w = d_{a}; '
             stored.append((len(ops), y))
             operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
         elif op == 'take':  # each vector lane reads its own copy of the table
@@ -158,9 +158,9 @@ def compile(m, matrix=1, vector=None):
             operation(comment, y, rows, 1, '', f'q_{a}', late=1)
         elif op == 'argmax':  # a word a tick, against best, the largest element so far, in ix
             n = size[a]
-            read = f"a = j; tail = {LV}'d{n - (words(n) - 1) * V - 1}; " + ''.join(
-                f'u[{p * W} +: {W}] = $signed(d_{a}[{p * width[a]} +: {width[a]}]); ' for p in range(V))
-            operation(comment, y, 1, words(n), read, f'better ? at{2 * V - 2} : ix', late=1 + lv)  # and a tick a round
+            read = 'a = j; ' + ''.join(f'u[{p * W} +: {W}] = $signed(d_{a}[{p * width[a]} +: {width[a]}]); ' for p in range(V))
+            operation(comment, y, 1, words(n), read, f'better ? at{2 * V - 2} : ix', late=1 + lv,  # and a tick a round
+                      tail=n - (words(n) - 1) * V - 1)
         else:  # on vectors as late as the latest it reads
             k = max(late.get(n, 0) for n in [a, *rest])
             if op == 'shr':
@@ -183,7 +183,7 @@ def compile(m, matrix=1, vector=None):
         operation(f'next {h} {a}', h, words(size[h]), 1, '', lane(a, 'p'))
     N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values()) + [V + 1]))
 
-    memories, reads, wires, packs, tables, cases, results = [], [], [], [], [], [], []
+    memories, reads, wires, packs, tables, fixed, cases, results = [], [], [], [], [], [], [], []
     for n, how in layout.items():
         w, address = width[n], {'vector': 'a', 'matmul': 'k', 'row': 'k'}.get(how)
         if how == 'table':  # a copy in each vector lane
@@ -204,11 +204,14 @@ def compile(m, matrix=1, vector=None):
             reads.append(f'        if (put[2 + deep] && ({writers})) m_{n}[o[{index(depth[n]) - 1}:0]] <= r_{n};')
             wires.append(f'    wire [{V * w - 1}:0] r_{n};')
             packs.append(f'        assign r_{n}[p*{w} +: {w}] = r[{w - 1}:0];')
-    T = 2 + max(o[8] for o in ops)  # the stage of the latest result
-    for i, (comment, _, rows, cols, last, read, result, end, lag) in enumerate(ops):
-        jmax = f"{N}'d{cols - 1}" if last == cols else f"i == {N}'d{rows - 1} ? {N}'d{last - 1} : {N}'d{cols - 1}"
-        read += ('' if end is None else f"jend = {N}'d{end}; ") + (f"deep = {N}'d{lag}; " if lag else '')
-        cases.append(f"            {i}: begin imax = {N}'d{rows - 1}; jmax = {jmax}; {read}end  // {comment}")
+    T = 2 + max(o[7] for o in ops)  # the stage of the latest result
+    for i, (comment, _, rows, cols, read, result, end, lag, tail) in enumerate(ops):
+        fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
+                     + ('' if end is None else f"jend <= {N}'d{end}; mat <= 1; ")
+                     + (f"deep <= {N}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
+                     + f'end  // {comment}')
+        if read:
+            cases.append(f'            {i}: begin {read}end')
         if result != '0':
             results.append(f'                {i}: r = {result};')
     # A weight of up to three bits multiplies by adding t3 shifted by each of its
@@ -285,22 +288,33 @@ module permacast (
     reg [{N - 1}:0] oa;
     reg [{index(len(ops)) - 1}:0] dest;
 
-    // Each operation: its last row and column, the column jend of the last
-    // product of a matrix, the ticks deep by which its results lag stage 2, the
-    // word a it reads, the first word base of its matrix, the elements less one
-    // in the last word, tail, and from d, t, an element it reads, w, the word of
-    // its matrix for matmul, and u, the word for argmax. mat: it is a matrix
-    // product.
-    reg [{N - 1}:0] imax, jmax, jend, deep, a;
-    reg [{K - 1}:0] base;
+    // The constants of each operation, from op1, a copy of op that feeds them
+    // alone, two ticks after the operation is reached and before it begins: its
+    // last row and column, the column jend of the last product of a matrix, mat:
+    // it is a matrix product, the ticks deep by which its results lag stage 2,
+    // and the elements less one in the last word, tail.
+    reg [{N - 1}:0] imax, jmax, jend, deep;
     reg [{LV - 1}:0] tail;
+    reg [{index(len(ops)) - 1}:0] op1;
     reg mat;
+    always @(posedge clk) begin
+        op1 <= op;
+        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;
+        case (op1)
+{nl.join(fixed)}
+        endcase
+    end
+
+    // What each operation reads: the word a, the first word base of its matrix,
+    // and from d, t, an element, w, the word of its matrix for matmul, and u, the
+    // word for argmax.
+    reg [{N - 1}:0] a;
+    reg [{K - 1}:0] base;
     reg signed [{W - 1}:0] t;
     reg [{L * M - 1}:0] w;
     reg [{V * W - 1}:0] u;
     always @* begin
-        imax = 0; jmax = 0; jend = ~{N}'d0; deep = 0; a = i; base = 0; tail = 0; t = 0; w = 0; u = 0;
-        mat = 0;
+        a = i; base = 0; t = 0; w = 0; u = 0;
         case (op)
 {nl.join(cases)}
         endcase
@@ -368,7 +382,7 @@ module permacast (
             if (j == jmax) begin i <= i + 1; run <= i != imax; end
         end else if (v[2 + deep] && !v[1 + deep])  // the last result is being stored
             op <= op == {len(ops) - 1} ? {first} : op + 1;
-        else if (v == 0 && (op != {first} || start)) begin  // begin the operation
+        else if (v == 0 && op1 == op && (op != {first} || start)) begin  // begin the operation
             i <= 0; j <= 0; k <= base; o <= 0; run <= 1;
         end
     end
