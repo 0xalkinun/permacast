@@ -56,11 +56,10 @@ def score_valid(text, valid_path):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     ref = Model(text)
     if 'y' in ref.shape and ref.shape['y'] == (256,):
-        eval_text = text.replace(train.CHOOSE, 'out y\n') if train.CHOOSE in text else text
-        eval_model = Model(eval_text)
-        if eval_model.output != 'y':
-            lines = [l for l in text.splitlines() if not l.split('#')[0].strip().startswith('out ')]
-            eval_model = Model('\n'.join(lines + ['out y']) + '\n')
+        eval_model = Model(text)
+        stop = next(i for i, op in enumerate(eval_model.code) if op[0] == 'y')
+        eval_model.code = eval_model.code[:stop + 1]
+        eval_model.output = 'y'
     elif ref.shape[ref.output] == (256,):
         eval_model = ref
     else:
