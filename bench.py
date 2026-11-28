@@ -1,6 +1,6 @@
 """Measure the chips the compiler makes, against the CPU and GPU baselines.
 
-python bench.py model.pc ... [--lanes 1 32 256] [--valid text]    writes BENCH.md
+python bench.py model.pc ... [--lanes n ...] [--valid text]    writes BENCH.md
 
 Each model is scored on held-out text, if given, and compiled once for each
 number of matrix lanes, with the compiler's vector lanes. A circuit is measured
@@ -89,7 +89,7 @@ def measure_model(path, valid):
 
 
 def measure_chip(path, lanes, vector):
-    """The speed and size of a model's chip, with lanes for matrix products and vector lanes."""
+    """The speed and size of a model's chip, with its matrix and vector lanes."""
     text = path.read_text()
     data = inputs(Model(text), 8)
     with tempfile.TemporaryDirectory() as tmp:
@@ -113,7 +113,8 @@ def measure_chip(path, lanes, vector):
         report = json.loads(Path(tmp, 'report.json').read_text())
     (clock,) = (c['achieved'] for c in report['fmax'].values())
     cells = [report['utilization'][c]['used'] for c in ('TRELLIS_COMB', 'TRELLIS_FF', 'DP16KD', 'MULT18X18D')]
-    return [path.stem, lanes, vector, f'{ticks:,}', f'{clock:.1f}', f'{round(clock * 1e6 / ticks):,}', *(f'{n:,}' for n in cells)]
+    speed = round(clock * 1e6 / ticks)
+    return [path.stem, lanes, vector, f'{ticks:,}', f'{clock:.1f}', f'{speed:,}', *(f'{n:,}' for n in cells)]
 
 
 def table(columns, rows):
@@ -156,5 +157,5 @@ if __name__ == '__main__':
         + paragraph('- **Clock, logic cells, flip-flops, block RAMs and multipliers** are for a Lattice '
                     f"ECP5-85F, built with Yosys {version('yosys', '-V')} and nextpnr "
                     f"{version('nextpnr-ecp5', '--version')} at seed 1.", '  ')
-        + '\n' + table(['Model', 'Matrix lanes', 'Vector lanes', 'Ticks per step', 'Clock, MHz', 'Steps per second', 'Logic cells',
-                        'Flip-flops', 'Block RAMs', 'Multipliers'], chips))
+        + '\n' + table(['Model', 'Matrix lanes', 'Vector lanes', 'Ticks per step', 'Clock, MHz', 'Steps per second',
+                        'Logic cells', 'Flip-flops', 'Block RAMs', 'Multipliers'], chips))

@@ -44,7 +44,8 @@ def compile(m, matrix=1, vector=None):
     permacast.v and a .hex file per constant."""
     L, V = matrix, vector or min(matrix, VECTOR)
     lv = V.bit_length() - 1
-    assert L & L - 1 == 0 and V == 1 << lv and V <= L, 'lanes must be powers of two, with no more vector lanes'
+    assert L == 1 << L.bit_length() - 1 and V == 1 << lv, 'lanes must be powers of two'
+    assert V <= L, 'there must be no more vector lanes than matrix lanes'
     S = L // V  # the words of a vector that the sums of the matrix lanes fill
     size = {n: prod(s) for n, s in m.shape.items()}
 
@@ -54,7 +55,7 @@ def compile(m, matrix=1, vector=None):
     # A vector that an elementwise operation makes, and only elementwise
     # operations read, has no memory: each lane computes it where it is read.
     inline = {y for y, op, _ in m.code if op in ELEMENTWISE} - {*m.state, *m.next.values(), m.output}
-    for y, op, args in m.code:
+    for _, op, args in m.code:
         if op not in ELEMENTWISE:
             inline -= set(args)
 
@@ -133,32 +134,34 @@ def compile(m, matrix=1, vector=None):
             return lane(n, 'p')
         if (n, k) not in delayed:
             delayed.add((n, k))
-            computed.append(f'        reg signed [{width[n] - 1}:0] l{k}_{n}; always @(posedge clk) l{k}_{n} <= {at(n, k - 1)};')
+            computed.append(f'        reg signed [{width[n] - 1}:0] l{k}_{n}; '
+                            f'always @(posedge clk) l{k}_{n} <= {at(n, k - 1)};')
         return f'l{k}_{n}'
 
     for h in m.state:
         operation(f'clear {h}', h, words(size[h]), 1)
     first = len(ops)
     for y, (n, b) in m.rand.items():  # lane p takes the draw gs holds for it
-        operation(f'rand {y} {n} {b}', y, words(n), 1, '', f'gs[p*32 + {32 - b} +: {b}]', tail=n - (words(n) - 1) * V - 1)
+        operation(f'rand {y} {n} {b}', y, words(n), 1, '', f'gs[p*32 + {32 - b} +: {b}]',
+                  tail=n - (words(n) - 1) * V - 1)
     draws = ' || '.join(f'op == {i}' for i in range(first, len(ops))) or '0'
-    stored = []  # the matrix products the store engine stores
+    stored = {}  # for each vector the store engine stores, the matrix product that makes it
     for y, op, (a, *rest) in m.code:
         comment, rows = ' '.join(map(str, (op, y, a, *rest))), words(size[y])
         if op == 'row':
             operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
-        elif op == 'matmul':  # each row of matrix lanes sums its columns, at least S, for the store engine
+        elif op == 'matmul':  # a row of the matrix lanes takes at least the S ticks the store engine needs
             b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
             read = f'a = j >> {lv}; t = {lane(b, J2)}; w = d_{a}; '
-            stored.append((len(ops), y))
+            stored[y] = len(ops)
             operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
         elif op == 'take':  # each vector lane reads its own copy of the table
-            b = rest[0]
-            lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{b}[p*{width[b]} +: {min(width[b], index(size[a]))}]];')
+            b, i = rest[0], min(width[rest[0]], index(size[a]))  # the index, from the low bits of an element of b
+            lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{b}[p*{width[b]} +: {i}]];')
             operation(comment, y, rows, 1, '', f'q_{a}', late=1)
         elif op == 'argmax':  # a word a tick, against best, the largest element so far, in ix
             n = size[a]
-            read = 'a = j; ' + ''.join(f'u[{p * W} +: {W}] = $signed(d_{a}[{p * width[a]} +: {width[a]}]); ' for p in range(V))
+            read = 'a = j; ' + ''.join(f'u[{p * W} +: {W}] = {lane(a, p)}; ' for p in range(V))
             operation(comment, y, 1, words(n), read, f'better ? at{2 * V - 2} : ix', late=1 + lv,  # and a tick a round
                       tail=n - (words(n) - 1) * V - 1)
         else:  # on vectors as late as the latest it reads
@@ -174,7 +177,8 @@ def compile(m, matrix=1, vector=None):
                 result = f'{at(a, k)} {SIGN[op]} {at(rest[0], k)}'
             if y in inline:  # a register, a tick later
                 late[y] = k + 1
-                computed.append(f'        reg signed [{width[y] - 1}:0] v_{y}; always @(posedge clk) v_{y} <= {result};')
+                computed.append(f'        reg signed [{width[y] - 1}:0] v_{y}; '
+                                f'always @(posedge clk) v_{y} <= {result};')
             else:
                 operation(comment, y, rows, 1, '', result, late=k)
     emit = len(ops)
@@ -196,10 +200,10 @@ def compile(m, matrix=1, vector=None):
         if n in const:
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
         reads.append(f'        q_{n} <= m_{n}[{address}[{index(depth[n]) - 1}:0]]; d_{n} <= q_{n};')
-        for i, _ in (x for x in stored if x[1] == n):
-            reads.append(f"        if (left != 0 && dest == {i}) m_{n}[oa[{index(depth[n]) - 1}:0]] <= "
+        if n in stored:
+            reads.append(f"        if (left != 0 && dest == {stored[n]}) m_{n}[oa[{index(depth[n]) - 1}:0]] <= "
                          f"{{{', '.join(f'outs[{p * A} +: {w}]' for p in reversed(range(V)))}}};")
-        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops) if o[1] == n and (i, n) not in stored)
+        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops) if o[1] == n and i != stored.get(n))
         if writers:
             reads.append(f'        if (put[2 + deep] && ({writers})) m_{n}[o[{index(depth[n]) - 1}:0]] <= r_{n};')
             wires.append(f'    wire [{V * w - 1}:0] r_{n};')
@@ -251,8 +255,8 @@ module permacast (
     output ready, valid,
     output signed [31:0] y
 );
-    // A memory m for every constant and vector, its read register q, and d,
-    // which holds what q held a tick before.
+    // A memory m for every vector and every constant but the tables, its read
+    // register q, and d, which holds what q held a tick before.
 {nl.join(memories)}
 
     // op: the operation in progress. i, j: the row and column being read.
@@ -274,9 +278,9 @@ module permacast (
     reg [{V * W - 1}:0] u3;
     reg [{LV - 1}:0] tail3;
     reg [31:0] g;
-    function [31:0] xorshift(input [31:0] x);
+    function [31:0] xorshift(input [31:0] g0);
         reg [31:0] z;
-        begin z = x ^ (x << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end
+        begin z = g0 ^ (g0 << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end
     endfunction
     wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or ''})" for n in range(V))};
     wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};

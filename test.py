@@ -64,9 +64,9 @@ def cpu(text, data, seed):
 
 def simulate(text, bench, lanes, *runs):
     """What a testbench writes on each of its runs, each the bytes it reads and
-    its settings, for a model compiled with numbers of lanes for matrix products
-    and vectors, in Verilator. The simulations are short, so the C++ that
-    Verilator writes is built without optimizing."""
+    its settings, for a model compiled with its matrix and vector lanes, in
+    Verilator. The simulations are short, so the C++ that Verilator writes is
+    built without optimizing."""
     def run(*command):
         result = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
         assert result.returncode == 0, (command, result.returncode, result.stdout + result.stderr)
@@ -136,8 +136,9 @@ rng = np.random.default_rng(0)
 models = [(EXAMPLE, [0, 1, 1], 1)] * 2 + [random_model(rng) for _ in range(10)]
 chips = [random_model(rng, 'pick') for _ in range(3)]
 with ThreadPoolExecutor() as pool:  # each check runs tools of its own, so they can run at once
-    checks = [pool.submit(outputs, *m, lanes) for m, lanes in zip(models, [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2)]
-    checks += [pool.submit(chip, *m, lanes) for m, lanes in zip(chips, [(1, 1), (2, 1), (4, 2)])]
+    lanes = [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2)] * 2  # matrix and vector lanes
+    checks = [pool.submit(outputs, *m, n) for m, n in zip(models, lanes)]
+    checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()
 print('ok')
