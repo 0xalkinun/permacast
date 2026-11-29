@@ -86,8 +86,13 @@ class Model:
         if op == 'in':
             check(self.input is None, 'only one in')
             self.input = name
-            n, = args
-            return (), (0, n - 1)
+            if len(args) == 1:
+                n, = args
+                check(n > 0, 'empty input')
+                return (), (0, n - 1)
+            n, lo, hi = args
+            check(n > 0 and lo <= hi, 'invalid input range')
+            return (n,), (lo, hi)
         if op == 'state':
             n, lo, hi = args
             check(lo <= 0 <= hi, 'range must include zero')
@@ -108,7 +113,7 @@ class Model:
             m, a = args
             check(m in self.const and len(shape[m]) == 2, 'needs a constant matrix')
             if op == 'row':
-                check(a == self.input and rng[a][1] < shape[m][0], 'needs a row for every input')
+                check(a == self.input and not shape[a] and rng[a][1] < shape[m][0], 'needs a row for every input')
                 return shape[m][1:], rng[m]
             check(shape[a] == shape[m][1:], 'sizes differ')
             lo, hi = rng[a]
@@ -155,7 +160,12 @@ class Model:
         return np.array(numbers)
 
     def step(self, x):
-        check(0 <= x <= self.range[self.input][1], 'input out of range')
+        lo, hi = self.range[self.input]
+        if self.shape[self.input]:
+            x = np.asarray(x, np.int64)
+            check(x.shape == self.shape[self.input] and bool((x >= lo).all() and (x <= hi).all()), 'input out of range')
+        else:
+            check(lo <= x <= hi, 'input out of range')
         v = self.values = {**self.const, **self.state, self.input: x}
         for name, (n, b) in self.rand.items():
             v[name] = self._random(n, b)
@@ -167,5 +177,11 @@ class Model:
 
 if __name__ == '__main__':
     model = Model(open(sys.argv[1]).read(), *map(int, sys.argv[2:]))
-    for x in sys.stdin.buffer.read():
-        print(*model.step(x))
+    if model.shape[model.input]:
+        n = model.shape[model.input][0]
+        nums = [int(t) for t in sys.stdin.read().split()]
+        for i in range(0, len(nums) - n + 1, n):
+            print(*model.step(nums[i:i + n]))
+    else:
+        for x in sys.stdin.buffer.read():
+            print(*model.step(x))

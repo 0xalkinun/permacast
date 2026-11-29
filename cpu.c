@@ -30,7 +30,7 @@ typedef struct { int op, y, a, b; int32_t k, lo, hi; } Line;   // y = op(a, b) w
 
 static Value values[4096];
 static Line code[4096];
-static int nvalues, ncode, nstates, states[4096], nexts[4096], input, output = -1;
+static int nvalues, ncode, nstates, states[4096], nexts[4096], input, input_vec, output = -1;
 static uint32_t rng;
 
 static int find(const char *name) {
@@ -53,7 +53,10 @@ static void load(FILE *f) {
         int n = 0;
         for (char *s = strtok(line, " \t\n"); s && n < 8; s = strtok(NULL, " \t\n")) t[n++] = s;
         if (n == 0 || !strcmp(t[0], "permacast")) continue;
-        if (!strcmp(t[0], "in")) input = create(t[1], 1, 1);
+        if (!strcmp(t[0], "in")) {
+            input_vec = n >= 5;
+            input = create(t[1], input_vec ? atoi(t[2]) : 1, 1);
+        }
         else if (!strcmp(t[0], "state")) states[nstates++] = create(t[1], atoi(t[2]), 1);
         else if (!strcmp(t[0], "next")) {
             for (int i = 0; i < nstates; i++)
@@ -113,8 +116,7 @@ static int32_t dot_halves(const int16_t *restrict w, const int16_t *restrict a, 
     return sum;
 }
 
-static void step(int32_t x) {
-    values[input].v[0] = x;
+static void step(void) {
     for (int i = 0; i < ncode; i++) {  // rand lines come first, in file order
         Line *l = &code[i];
         if (l->op != RAND) continue;
@@ -172,12 +174,22 @@ int main(int argc, char **argv) {
     rng = argc > 2 ? strtoul(argv[2], NULL, 10) : 1;
     double seconds = 0;
     long steps = 0;
-    for (int c; (c = getchar()) != EOF; steps++) {
+    for (;;) {
+        if (input_vec) {
+            int j = 0;
+            for (; j < values[input].n && scanf("%d", &values[input].v[j]) == 1; j++);
+            if (j < values[input].n) break;
+        } else {
+            int c = getchar();
+            if (c == EOF) break;
+            values[input].v[0] = c;
+        }
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
-        step(c);
+        step();
         clock_gettime(CLOCK_MONOTONIC, &t1);
         seconds += t1.tv_sec - t0.tv_sec + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+        steps++;
         Value *y = &values[output];
         for (int e = 0; e < y->n; e++) printf(e ? " %d" : "%d", y->v[e]);
         putchar('\n');

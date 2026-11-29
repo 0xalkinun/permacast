@@ -161,6 +161,7 @@ def compile(m, matrix=1, vector=None, tiny=False):
     assert L == 1 << L.bit_length() - 1 and V == 1 << lv, 'lanes must be powers of two'
     assert V <= L, 'there must be no more vector lanes than matrix lanes'
     S = L // V  # the words of a vector that the sums of the matrix lanes fill
+    vec_in = bool(m.shape[m.input])
     size = {n: prod(s) for n, s in m.shape.items()}
     stream = find_stream_argmax(m, size) if (tiny and L == 1 and V == 1) else None
     code = [(y, op, args) for y, op, args in m.code if not (stream and y in stream['nodes'])]
@@ -194,13 +195,13 @@ def compile(m, matrix=1, vector=None, tiny=False):
             use(stream['mat_x'], 'vector')
             use(y, 'vector')
             continue
-        names = [a for a in args if isinstance(a, str) and a != m.input]
+        names = [a for a in args if isinstance(a, str) and (vec_in or a != m.input)]
         if op in ('row', 'matmul', 'take'):
             use(names.pop(0), {'row': 'row', 'matmul': 'matmul', 'take': 'table'}[op])
         for n in names + [y]:
             if n not in inline:
                 use(n, 'vector')
-    for n in [*m.state, *m.next.values(), *active_rand, m.output]:
+    for n in [*m.state, *m.next.values(), *active_rand, m.output, *([m.input] if vec_in else [])]:
         use(n, 'vector')
 
     def contents(n):
@@ -238,7 +239,7 @@ def compile(m, matrix=1, vector=None, tiny=False):
         if stream and y == stream['choice']:
             sources[y] = {stream['mat_w'], stream['mat_x']}
             continue
-        direct = {a for a in args if isinstance(a, str) and a != m.input}
+        direct = {a for a in args if isinstance(a, str) and (vec_in or a != m.input)}
         sources[y] = set().union(*(sources[a] if a in inline else {a} for a in direct)) if op in ELEMENTWISE else direct
     step_ops = [('rand', y, set()) for y in active_rand]
     step_ops += [('stream_argmax' if (stream and y == stream['choice']) else op, y, sources[y])
@@ -253,7 +254,7 @@ def compile(m, matrix=1, vector=None, tiny=False):
     # reads h it does so one aligned word at a time.
     in_place, claimed = {}, set()
     for h, a in m.next.items():
-        if a in m.state or a in m.const or a in claimed:
+        if a in m.state or a in m.const or a == m.input or a in claimed:
             continue
         k = born[a]
         if any(u > k for u in uses[h]):
@@ -276,7 +277,9 @@ def compile(m, matrix=1, vector=None, tiny=False):
         if h in next_at:
             segs.append((next_at[h], P, False, False))
         intervals[h] = segs
-    for n in [n for n, how in layout.items() if how == 'vector' and n not in m.const and n not in m.state]:
+    if vec_in:
+        intervals[m.input] = [(-1, max(uses[m.input], default=-1), False, False)]
+    for n in [n for n, how in layout.items() if how == 'vector' and n not in m.const and n not in m.state and n != m.input]:
         end = P if n in claimed else max(uses[n], default=born[n])
         intervals[n] = [(born[n], end, op_kind[n] == 'matmul', op_kind[n] in (*ELEMENTWISE, 'take'))]
 
@@ -323,7 +326,7 @@ def compile(m, matrix=1, vector=None, tiny=False):
 
     W = max(width[n] for n in layout)  # the widest value in memory
     A = max([width[y] for y, op, _ in m.code if op == 'matmul'] + [1])  # the widest sum
-    X = index(m.range[m.input][1] + 1)
+    X = 1 if vec_in else index(m.range[m.input][1] + 1)
     K = index(max([mat_rows] + [depth[n] for n in layout if layout[n] == 'row'] + [1]))
     J2 = f'j2[{lv - 1}:0]' if lv else '0'  # the vector lane of column j2
     LV = max(lv, 1)  # the width of an index into a word of a vector
@@ -578,6 +581,47 @@ def compile(m, matrix=1, vector=None, tiny=False):
             + f'        if (put[5] && op == {stream_op}) begin s_best <= s_better ? s_val : s_best; s_ix <= s_win; end\n'
             + f'    end\n'
         )
+    in_block = ''
+    in_slot = slot[m.input] if vec_in else None
+    if vec_in:
+        in_n, in_sw, in_sd = size[m.input], s_width[in_slot], s_depth[in_slot]
+        in_bits, in_ab = index(in_n + 1), index(in_sd)
+        if V == 1:
+            in_pack = (
+                f'    wire [{in_sw - 1}:0] in_word = x[{in_sw - 1}:0];\n'
+                f'    wire in_we = in_take;\n'
+                f'    wire [{in_ab - 1}:0] in_wa = in_idx[{in_ab - 1}:0];\n'
+                f'    always @(posedge clk) begin\n'
+                f'        if (rst) in_idx <= 0;\n'
+                f'        else if (in_take) in_idx <= in_idx + 1;\n'
+                f'        else if (v == 0 && op1 == op && op == {first} && in_done && (left == 0 || dest != wslot)) in_idx <= 0;\n'
+                f'    end\n'
+            )
+        else:
+            lanes_in = ', '.join(
+                f"(in_idx[{lv - 1}:0] == {lv}'d{p} ? x[{in_sw - 1}:0] : in_buf[{p * in_sw} +: {in_sw}])"
+                for p in reversed(range(V))
+            )
+            in_pack = (
+                f'    reg [{V * in_sw - 1}:0] in_buf;\n'
+                f'    wire [{V * in_sw - 1}:0] in_word = {{{lanes_in}}};\n'
+                f"    wire in_we = in_take && (in_idx[{lv - 1}:0] == {lv}'d{V - 1} || in_last);\n"
+                f'    wire [{in_bits - 1}:0] in_widx = in_idx >> {lv};\n'
+                f'    wire [{in_ab - 1}:0] in_wa = in_widx[{in_ab - 1}:0];\n'
+                f'    always @(posedge clk) begin\n'
+                f'        if (rst) begin in_idx <= 0; in_buf <= 0; end\n'
+                f'        else if (in_take) begin in_idx <= in_idx + 1; in_buf <= in_word; end\n'
+                f'        else if (v == 0 && op1 == op && op == {first} && in_done && (left == 0 || dest != wslot)) in_idx <= 0;\n'
+                f'    end\n'
+            )
+        in_block = (
+            f'    // Serial loader for vector input ({in_n} elements, 1 per cycle while ready && start).\n'
+            f'    reg [{in_bits - 1}:0] in_idx;\n'
+            f"    wire in_done = in_idx == {in_bits}'d{in_n};\n"
+            f"    wire in_last = in_idx == {in_bits}'d{in_n - 1};\n"
+            f'    wire in_take = ready && start;\n'
+            + in_pack
+        )
     for s in slots:
         sw, sd = s_width[s], s_depth[s]
         memories.append(f'    reg [{V * sw - 1}:0] m_{s} [0:{sd - 1}], q_{s}, d_{s};')
@@ -601,6 +645,9 @@ def compile(m, matrix=1, vector=None, tiny=False):
             reads.append(f'        {prefix}if (put[2 + deep] && ({writers})) m_{s}[o[{index(sd) - 1}:0]] <= r_{s};')
             wires.append(f'    wire [{V * sw - 1}:0] r_{s};')
             packs.append(f'        assign r_{s}[p*{sw} +: {sw}] = r[{sw - 1}:0];')
+        if s == in_slot:
+            prefix = 'else ' if (has_mat or has_stream or writers) else ''
+            reads.append(f'        {prefix}if (in_we) m_{s}[in_wa] <= in_word;')
     T = 2 + max(o[7] for o in ops)  # the stage of the latest result
     for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
         fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
@@ -726,7 +773,7 @@ module permacast (
     reg [{index(len(ops)) - 1}:0] op1;
     reg mat;
     always @(posedge clk) begin
-        op1 <= op;
+        op1 <= rst ? ~{index(len(ops))}'d0 : op;
         imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;
         case (op1)
 {nl.join(fixed)}
@@ -749,7 +796,7 @@ module permacast (
 {nl.join(cases)}
         endcase
     end
-
+{in_block}
     always @(posedge clk) begin
 {nl.join(reads)}
     end
@@ -814,12 +861,12 @@ module permacast (
             if (j == jmax) begin i <= i + 1; run <= i != imax; end
         end else if (v[2 + deep] && !v[1 + deep])  // the last result is being stored
             op <= op == {len(ops) - 1} ? {first} : op + 1;
-        else if (v == 0 && op1 == op && (op != {first} || start) && (left == 0 || dest != wslot)) begin  // begin
+        else if (v == 0 && op1 == op && (op != {first} || {'in_done' if vec_in else 'start'}) && (left == 0 || dest != wslot)) begin  // begin
             i <= 0; j <= 0; k <= base; o <= 0; run <= 1;
         end
     end
 
-    assign ready = op == {first} && !run && v == 0 && left == 0;
+    assign ready = op == {first} && !run && v == 0 && left == 0{' && !rst && op1 == op && !in_done' if vec_in else (' && !rst && op1 == op' if not m.state else '')};
     assign valid = v[3] && op == {emit};
     assign y = t3;
 endmodule

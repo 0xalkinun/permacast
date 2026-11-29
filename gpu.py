@@ -57,7 +57,8 @@ class Streams:
         self.seeds = torch.tensor(seeds[:, None] >> np.arange(32) & 1, dtype=torch.float32, device=device)
         self.bits = self.seeds.clone()
         self.state = {h: torch.zeros(streams, len(s), dtype=torch.long, device=device) for h, s in m.state.items()}
-        self.x = torch.zeros(streams, dtype=torch.long, device=device)
+        self.vec = bool(m.shape[m.input])
+        self.x = torch.zeros((streams, m.shape[m.input][0]) if self.vec else (streams,), dtype=torch.long, device=device)
 
     def reset(self):
         """Back to before the first step, in place, as a CUDA graph needs."""
@@ -91,7 +92,14 @@ class Streams:
 def speed(text, steps, streams=1):
     """The steps per second of each stream, after checking the first against the reference."""
     s = Streams(text, streams)
-    inputs = torch.arange(steps, device=s.device) * 7 % (s.m.range[s.m.input][1] + 1)
+    lo, hi = s.m.range[s.m.input]
+    span = hi - lo + 1
+    if s.vec:
+        n = s.m.shape[s.m.input][0]
+        idx = torch.arange(steps * n, device=s.device).view(steps, n)
+        inputs = lo + (idx * 7 % span)
+    else:
+        inputs = lo + (torch.arange(steps, device=s.device) * 7 % span)
     side = torch.cuda.Stream()
     side.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(side):  # warm up before capture, as CUDA graphs need
@@ -105,7 +113,10 @@ def speed(text, steps, streams=1):
     torch.cuda.synchronize()
     start = time.perf_counter()
     for i in range(steps):
-        s.x.fill_(inputs[i])
+        if s.vec:
+            s.x.copy_(inputs[i])
+        else:
+            s.x.fill_(inputs[i])
         graph.replay()
         first[i].copy_(out[0])
     torch.cuda.synchronize()

@@ -1,9 +1,10 @@
 # Permacast model format, version 0
 
 A model is a text file. It defines one function, `step`, which takes an input
-integer and returns a vector of integers. The model keeps state between steps,
-so its output depends on every input so far. It can also draw random numbers,
-which depend only on a seed chosen before the first step.
+(a single integer, or a vector of integers) and returns a vector of integers.
+The model keeps state between steps, so its output depends on every input so
+far. It can also draw random numbers, which depend only on a seed chosen before
+the first step.
 
 Every implementation, in software or hardware, must return exactly the same
 integers for the same seed and sequence of inputs. [ref.py](ref.py) is this
@@ -36,7 +37,8 @@ lines after the one that creates it.
 
 | Line | Meaning |
 |---|---|
-| `in x n` | `x` is the input of the step, with 0 ≤ `x` < `n`. |
+| `in x n` | `x` is a scalar input of the step, with 0 ≤ `x` < `n`. |
+| `in x n lo hi` | `x` is a vector input of `n` integers, each from `lo` to `hi`. |
 | `state h n lo hi` | `h` is a vector of `n` integers kept between steps. It is zero before the first step and always within `lo` to `hi`, which must include zero. |
 | `const c n` | `c` is a constant vector. The next line holds its `n` integers. |
 | `const c r k` | `c` is a constant matrix. The next `r` lines hold `k` integers each. |

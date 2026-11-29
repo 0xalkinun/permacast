@@ -55,15 +55,16 @@ BUILD = tempfile.TemporaryDirectory()
 subprocess.run(['cc', '-O3', '-march=native', '-fwrapv', '-o', f'{BUILD.name}/cpu', ROOT / 'cpu.c'], check=True)
 
 
-def cpu(text, data, seed):
+def cpu(text, data, seed, vec=0):
     """What the CPU baseline prints for a model."""
+    payload = ('\n'.join(' '.join(map(str, row)) for row in data) + '\n').encode() if vec else bytes(data)
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'model.pc').write_text(text)
-        return subprocess.run([f'{BUILD.name}/cpu', f'{tmp}/model.pc', str(seed)], input=bytes(data),
+        return subprocess.run([f'{BUILD.name}/cpu', f'{tmp}/model.pc', str(seed)], input=payload,
                               check=True, capture_output=True).stdout.decode()
 
 
-def simulate(text, bench, lanes, *runs, tiny=False):
+def simulate(text, bench, lanes, *runs, tiny=False, vec=0):
     """What a testbench writes on each of its runs, each the bytes it reads and
     its settings, for a model compiled with its matrix and vector lanes, in
     Verilator. The simulations are short, so the C++ that Verilator writes is
@@ -80,7 +81,11 @@ def simulate(text, bench, lanes, *runs, tiny=False):
             '--top', bench[0][:-2], *(ROOT / f for f in bench), 'permacast.v', '--Mdir', 'obj', '-o', 'sim')
         outs = []
         for data, settings in runs:
-            Path(tmp, 'in').write_bytes(bytes(data))
+            if vec:
+                Path(tmp, 'in').write_text('\n'.join(' '.join(map(str, row)) for row in data) + '\n')
+                settings = {**settings, 'vec': vec}
+            else:
+                Path(tmp, 'in').write_bytes(bytes(data))
             run('./obj/sim', '+in=in', '+out=out', *(f'+{k}={v}' for k, v in settings.items()))
             outs.append(Path(tmp, 'out').read_text())
         return outs
@@ -114,9 +119,10 @@ def outputs(text, data, seed, lanes, tiny=False):
     """The CPU baseline and the compiled model must agree with the reference on
     every output."""
     model = Model(text, seed)
+    vec = model.shape[model.input][0] if model.shape[model.input] else 0
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
-    assert cpu(text, data, seed) == expected, text
-    assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed}), tiny=tiny) == [expected], (lanes, tiny, text)
+    assert cpu(text, data, seed, vec=vec) == expected, text
+    assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed}), tiny=tiny, vec=vec) == [expected], (lanes, tiny, text)
 
 
 def chip(text, data, seed, lanes):
@@ -280,6 +286,68 @@ argmax choice noisy
 out choice
 '''
     checks.append(pool.submit(outputs, tiny_stream, [0, 1, 2, 3, 2, 1, 0, 3, 1, 2], 7, (1, 1), True))
+    # Vector-input models: 0-state feed-forward (chess-like) + stateful recurrent (driving-like)
+    vec_ff = '''permacast 0
+in x 7 0 1
+const W1 4 7
+1 -1 0 1 -1 1 0
+-1 1 1 0 1 -1 1
+0 1 -1 1 0 1 -1
+1 0 1 -1 1 0 1
+const b1 4
+2 -1 0 3
+const Wy 6 4
+1 -1 0 1
+-1 0 1 -1
+0 1 -1 1
+1 1 -1 0
+-1 1 1 -1
+0 -1 1 1
+const by 6
+1 -2 3 0 -1 2
+matmul h0 W1 x
+add h1 h0 b1
+clamp h h1 0 127
+matmul y0 Wy h
+add y y0 by
+argmax choice y
+out choice
+'''
+    vec_ff_data = rng.integers(0, 2, (12, 7)).tolist()
+    for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((8, 4), False), ((1, 1), True)]:
+        checks.append(pool.submit(outputs, vec_ff, vec_ff_data, 1, lns, tiny_flag))
+    vec_rec = '''permacast 0
+in x 5 -128 127
+state h 4 -127 127
+const Wi 4 5
+2 -1 0 3 -2
+-3 1 2 -1 0
+1 2 -3 0 1
+0 -2 1 2 -3
+const Wh 4 4
+1 0 -1 2
+-1 1 2 0
+2 -1 0 1
+0 2 -1 -1
+const Wo 3 4
+1 -2 1 0
+0 1 -1 2
+-1 0 2 -1
+const bo 3
+10 -5 3
+matmul a Wi x
+matmul b Wh h
+add c a b
+shr s c 4
+clamp h1 s -127 127
+next h h1
+matmul y0 Wo h1
+add y y0 bo
+out y
+'''
+    vec_rec_data = rng.integers(-128, 128, (15, 5)).tolist()
+    for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((1, 1), True)]:
+        checks.append(pool.submit(outputs, vec_rec, vec_rec_data, 1, lns, tiny_flag))
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()

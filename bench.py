@@ -60,7 +60,16 @@ def outputs(text, data):
 
 
 def inputs(model, n):
-    return bytes(i * 7 % min(256, model.range[model.input][1] + 1) for i in range(n))
+    lo, hi = model.range[model.input]
+    span = hi - lo + 1
+    if model.shape[model.input]:
+        k = model.shape[model.input][0]
+        return [[lo + ((i * k + j) * 7 % span) for j in range(k)] for i in range(n)]
+    return bytes(lo + (i * 7 % span) for i in range(n))
+
+
+def encode_inputs(model, data):
+    return ('\n'.join(' '.join(map(str, row)) for row in data) + '\n').encode() if model.shape[model.input] else data
 
 
 def measure_model(path, valid):
@@ -69,11 +78,12 @@ def measure_model(path, valid):
     text = path.read_text()
     model = Model(text)
     data = inputs(model, STEPS)
+    payload = encode_inputs(model, data)
     with tempfile.TemporaryDirectory() as tmp:
         run('cc', '-O3', '-march=native', '-fwrapv', '-o', 'cpu', ROOT / 'cpu.c', cwd=tmp)
         speeds = []
         for _ in range(3):
-            result = subprocess.run(['./cpu', path.resolve()], cwd=tmp, input=data, capture_output=True, check=True)
+            result = subprocess.run(['./cpu', path.resolve()], cwd=tmp, input=payload, capture_output=True, check=True)
             assert result.stdout.decode() == outputs(text, data), f'{path}: the CPU differs from the reference'
             speeds.append(int(result.stderr.split()[0]))
 
@@ -91,13 +101,16 @@ def measure_model(path, valid):
 def measure_chip(path, lanes, vector):
     """The speed and size of a model's chip, with its matrix and vector lanes."""
     text = path.read_text()
-    data = inputs(Model(text), 8)
+    model = Model(text)
+    data = inputs(model, 8)
+    vec = model.shape[model.input][0] if model.shape[model.input] else 0
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, 'in').write_bytes(data)
+        Path(tmp, 'in').write_bytes(encode_inputs(model, data))
         run(sys.executable, ROOT / 'compile.py', path.resolve(), '.', str(lanes), str(vector), cwd=tmp)
         run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '--top', 'tb', ROOT / 'tb.v',
             'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tmp)
-        ticks = int(run('./obj/sim', '+in=in', '+out=out', cwd=tmp).split()[0])
+        sim_args = ['./obj/sim', '+in=in', '+out=out', *([f'+vec={vec}'] if vec else [])]
+        ticks = int(run(*sim_args, cwd=tmp).split()[0])
         assert Path(tmp, 'out').read_text() == outputs(text, data), f'{path}: the chip differs from the reference'
         run('yosys', '-q', '-p', 'read_verilog permacast.v; synth_ecp5 -top permacast -json synth.json', cwd=tmp)
         try:
