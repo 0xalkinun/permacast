@@ -189,10 +189,12 @@ matmul y Wy h{loops}
     return consts, program
 
 
-def mingru(n, levels=3, layers=4, m=32):
+def mingru(n, levels=3, layers=4, m=32, ffn=None):
     """A multi-layer diagonal gated recurrence (MinGRU) with 1-byte token shift,
     ReLU-GLU channel mixing, full 3-bit signed weights [-4, 3] (when levels=3),
     and learned 8-bit per-channel post-scales. Exports to exact SPEC.md v0."""
+    ffn = ffn or n
+
     def rand(*shape):
         return torch.rand(shape) * 2 - 1
 
@@ -201,7 +203,7 @@ def mingru(n, levels=3, layers=4, m=32):
             return 'asym3', rand(*shape) / 3.5
         return levels, rand(*shape) / levels
 
-    ke, kd = shift_for(m, levels), shift_for(n, levels)
+    ke, kd, kf = shift_for(m, levels), shift_for(n, levels), shift_for(ffn, levels)
     consts = {
         'E': (127, rand(256, m)),
         'We': weights(n, m), 'be': (127 << ke, torch.zeros(n)),
@@ -219,21 +221,22 @@ shr x0c x0b {ke}
 clamp x0 x0c -127 127
 '''
     for l in range(1, layers + 1):
+        ks, ksf = kd + 6, kf + 6
         consts.update({
             f'mp{l}': (('nonneg', 128), torch.full((n,), 0.5)),
             f'mq{l}': (('nonneg', 128), torch.full((n,), 0.5)),
             f'Wz{l}': weights(n, n), f's_Wz{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
-            f'bz{l}': (127 << (kd + 6), torch.linspace(0.03, 0.85, n)),
+            f'bz{l}': (127 << ks, torch.linspace(0.03, 0.85, n)),
             f'Wc{l}': weights(n, n), f's_Wc{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
-            f'bc{l}': (127 << (kd + 6), torch.zeros(n)),
-            f'Wg{l}': weights(n, n), f's_Wg{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
-            f'bg{l}': (127 << (kd + 6), torch.zeros(n)),
-            f'Wv{l}': weights(n, n), f's_Wv{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
-            f'bv{l}': (127 << (kd + 6), torch.zeros(n)),
-            f'Wo{l}': weights(n, n), f's_Wo{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
-            f'bo{l}': (127 << (kd + 6), torch.zeros(n)),
+            f'bc{l}': (127 << ks, torch.zeros(n)),
+            f'Wg{l}': weights(ffn, n), f's_Wg{l}': (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0)),
+            f'bg{l}': (127 << ks, torch.zeros(ffn)),
+            f'Wv{l}': weights(ffn, n), f's_Wv{l}': (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0)),
+            f'bv{l}': (127 << ks, torch.zeros(ffn)),
+            f'Wo{l}': weights(n, ffn), f's_Wo{l}': (('nonneg', 127), torch.full((n,), 64.0 / 127.0)),
+            f'bo{l}': (127 << ksf, torch.zeros(n)),
         })
-        inp, ks = f'x{l - 1}', kd + 6
+        inp = f'x{l - 1}'
         program += f'''\
 sub pd_{l} p{l} {inp}
 mul pm_{l} mp{l} pd_{l}
@@ -280,7 +283,7 @@ shr fm_{l} gv_{l} 7
 matmul o0_{l} Wo{l} fm_{l}
 mul os_{l} o0_{l} s_Wo{l}
 add o1_{l} os_{l} bo{l}
-shr o2_{l} o1_{l} {ks}
+shr o2_{l} o1_{l} {ksf}
 add o3_{l} xm_{l} o2_{l}
 clamp x{l} o3_{l} -127 127
 '''
@@ -290,12 +293,12 @@ mul ys y0 s_Wy
 shr yq ys 6
 add y yq by
 '''
-    return consts, program, (layers, ke, kd)
+    return consts, program, (layers, ke, kd, kf)
 
 
-def run_mingru(consts, x, layers, ke, kd):
+def run_mingru(consts, x, layers, ke, kd, kf=None):
     """Exact batched execution of mingru() using the Triton IntScan kernel."""
-    ks = kd + 6
+    ks, ksf = kd + 6, (kd if kf is None else kf) + 6
     e = consts['E'][x]
     h = qshr(e @ consts['We'].T + consts['be'], ke).clamp(-127, 127)
     for l in range(1, layers + 1):
@@ -310,7 +313,7 @@ def run_mingru(consts, x, layers, ke, kd):
         g = qshr((fin @ consts[f'Wg{l}'].T) * consts[f's_Wg{l}'] + consts[f'bg{l}'], ks).clamp(0, 127)
         v = qshr((fin @ consts[f'Wv{l}'].T) * consts[f's_Wv{l}'] + consts[f'bv{l}'], ks).clamp(-127, 127)
         fm = qshr(g * v, 7)
-        o = qshr((fm @ consts[f'Wo{l}'].T) * consts[f's_Wo{l}'] + consts[f'bo{l}'], ks)
+        o = qshr((fm @ consts[f'Wo{l}'].T) * consts[f's_Wo{l}'] + consts[f'bo{l}'], ksf)
         h = (xm + o).clamp(-127, 127)
     return qshr((h @ consts['Wy'].T) * consts['s_Wy'], 6) + consts['by']
 
@@ -367,6 +370,7 @@ def main():
     parser.add_argument('--levels', type=int, default=1, help='weights are integers from -levels to levels')
     parser.add_argument('--loops', type=int, default=1, help='runs of the cell on each byte (gru)')
     parser.add_argument('--layers', type=int, default=4, help='number of layers (mingru)')
+    parser.add_argument('--ffn', type=int, default=None, help='FFN width (mingru, defaults to --units)')
     parser.add_argument('--embed', type=int, default=None, help='embedding width')
     parser.add_argument('--batch', type=int, default=BATCH)
     parser.add_argument('--rate', type=float, default=RATE)
@@ -381,7 +385,7 @@ def main():
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     train, valid = (torch.from_numpy(np.fromfile(f, np.uint8)) for f in (args.train, args.valid))
     if args.arch == 'mingru':
-        consts, program, fast_cfg = mingru(args.units, args.levels, args.layers, args.embed or 32)
+        consts, program, fast_cfg = mingru(args.units, args.levels, args.layers, args.embed or 32, args.ffn)
     else:
         consts, program, fast_cfg = *gru(args.units, args.levels, args.loops, args.embed or 64), None
     spec = {name: s for name, (s, _) in consts.items()}
