@@ -370,6 +370,10 @@ def main():
     parser.add_argument('--embed', type=int, default=None, help='embedding width')
     parser.add_argument('--batch', type=int, default=BATCH)
     parser.add_argument('--rate', type=float, default=RATE)
+    parser.add_argument('--wandb', action='store_true', help='log training metrics to Weights & Biases (optional)')
+    parser.add_argument('--wandb-project', default='permacast')
+    parser.add_argument('--wandb-entity', default=None)
+    parser.add_argument('--wandb-name', default=None)
     args = parser.parse_args()
 
     torch.manual_seed(0)
@@ -403,6 +407,12 @@ def main():
         return F.cross_entropy(y.flatten(0, 1) / SCALE, x[:, 1:].flatten()) / math.log(2)
 
     model = Model(text('out y\n'))  # checks the program before any training
+    wb = None
+    if args.wandb:
+        import wandb
+        from pathlib import Path
+        wb = wandb.init(project=args.wandb_project, entity=args.wandb_entity,
+                        name=args.wandb_name or Path(args.out).stem, config=vars(args))
     optimizer = torch.optim.Adam(latent.values(), args.rate)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.rate, total_steps=max(args.steps, 1))
     for step in range(args.steps):
@@ -419,6 +429,8 @@ def main():
             if step % 500 == 0 or step == args.steps - 1:
                 held = sum(loss(valid).item() for _ in range(10)) / 10
                 print(f'step {step}: train {bits.item():.3f}, valid {held:.3f} bits per byte', flush=True)
+                if wb is not None:
+                    wb.log({'train/bpb': bits.item(), 'valid/bpb': held, 'lr': schedule.get_last_lr()[0]}, step=step)
 
     with open(args.out, 'w') as f:
         f.write(text(CHOOSE, GUMBEL=GUMBEL))
@@ -432,7 +444,11 @@ def main():
         reference.step(int(b))
         assert (reference.values['y'] == y).all(), 'reference differs'
     print(f'{args.out}: the reference matches the trainer on {len(x)} steps')
-    print(f'{evaluate(open(args.out).read(), valid.numpy(), device=device):.4f} bits per byte on held-out text')
+    bpb = evaluate(open(args.out).read(), valid.numpy(), device=device)
+    print(f'{bpb:.4f} bits per byte on held-out text')
+    if wb is not None:
+        wb.summary['held_out_bpb'] = bpb
+        wb.finish()
 
     # What the chip writes when left alone: each output is its next input.
     reference, x, story = Model(open(args.out).read()), 0, bytearray()
