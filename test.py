@@ -63,7 +63,7 @@ def cpu(text, data, seed):
                               check=True, capture_output=True).stdout.decode()
 
 
-def simulate(text, bench, lanes, *runs):
+def simulate(text, bench, lanes, *runs, tiny=False):
     """What a testbench writes on each of its runs, each the bytes it reads and
     its settings, for a model compiled with its matrix and vector lanes, in
     Verilator. The simulations are short, so the C++ that Verilator writes is
@@ -74,7 +74,8 @@ def simulate(text, bench, lanes, *runs):
 
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'model.pc').write_text(text)
-        run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', *map(str, lanes))
+        extra = ['--tiny'] if tiny else []
+        run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', *map(str, lanes), *extra)
         run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
             '--top', bench[0][:-2], *(ROOT / f for f in bench), 'permacast.v', '--Mdir', 'obj', '-o', 'sim')
         outs = []
@@ -109,13 +110,13 @@ def random_model(rng, out=None):
     ]) + '\n', rng.integers(0, i, 20).tolist(), int(rng.integers(2**32))
 
 
-def outputs(text, data, seed, lanes):
+def outputs(text, data, seed, lanes, tiny=False):
     """The CPU baseline and the compiled model must agree with the reference on
     every output."""
     model = Model(text, seed)
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
     assert cpu(text, data, seed) == expected, text
-    assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed})) == [expected], (lanes, text)
+    assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed}), tiny=tiny) == [expected], (lanes, tiny, text)
 
 
 def chip(text, data, seed, lanes):
@@ -236,6 +237,49 @@ with ThreadPoolExecutor() as pool:  # each check runs tools of its own, so they 
     lanes = [(1, 1), (2, 1), (8, 1), (4, 1), (4, 4), (8, 2), (1, 1), (2, 1), (8, 1), (4, 1), (64, 4), (8, 2)]
     checks = [pool.submit(outputs, *m, n) for m, n in zip(models, lanes)]
     checks += [pool.submit(outputs, *e) for e in EDGE]
+    checks += [pool.submit(outputs, *m, (1, 1), True) for m in (models[0], models[2], EDGE[-1][:3])]
+    # Tiny-area streaming argmax + logic-ROM mode (matmul -> add -> rand/take -> argmax)
+    tiny_stream = '''permacast 0
+in x 4
+state h 4 -50 50
+const E 4 4
+1 -2 1 0
+-1 1 2 -1
+0 2 -1 1
+2 -1 0 -2
+const W 4 4
+1 0 -1 1
+0 1 1 -1
+-1 1 0 1
+1 -1 1 0
+const Wy 8 4
+1 -1 0 1
+-1 1 1 0
+0 -1 1 -1
+1 0 -1 1
+-1 0 1 -1
+1 1 -1 0
+0 1 -1 1
+-1 -1 1 0
+const by 8
+3 -2 5 0 -4 2 1 -3
+const G 8
+-5 -2 0 1 2 4 6 9
+rand roll 8 3
+row e E x
+matmul m W e
+add s m h
+clamp h1 s -50 50
+next h h1
+matmul y0 Wy h1
+add y1 y0 y0
+add y y1 by
+take noise G roll
+add noisy y noise
+argmax choice noisy
+out choice
+'''
+    checks.append(pool.submit(outputs, tiny_stream, [0, 1, 2, 3, 2, 1, 0, 3, 1, 2], 7, (1, 1), True))
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()

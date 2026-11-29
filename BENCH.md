@@ -77,3 +77,15 @@ and every CPU run here matches the reference exactly.
 | mingru6-units504-k7 | 512 | 16 | 17,873 | — | — | — | — |
 | mingru7-units448-k7 | 512 | 8 | 20,655 | 89,452 | 47,579 | 730 | 24 |
 | mingru7-units448-k7 | 512 | 16 | 18,964 | 125,543 | 72,386 | 730 | 48 |
+
+## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
+
+- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, `sg13g2_stdcell_typ_1p20V_25C.lib`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + fused streaming `matmul -> sampling -> argmax` head + combinational inline ops, zero `.hex` files, zero length-256 output/sampling RAM arrays).
+- All builds verified bit-exact against `ref.py` in Verilator (`test.py`). On IHP SG13G2 Tiny Tapeout, a `4 × 2` (8-tile) slot provides ~272,000 µm² core area (~66% density for full `chip.v` + `tiny-16k-v3`; `6 × 2` gives ~44% density with generous routing margin).
+
+| Build | Ticks per step | Flip-flops | Sequential area, µm² | Combinational area, µm² | Total area, µm² | Est. TT IHP slot |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 288,697 | 792,008 | >24 tiles (does not fit) |
+| `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,423 | 1,796 | 87,984 | 77,747 | **165,731** | `4 × 2` (~61% density) |
+| `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,423 | 1,957 | 95,871 | 83,248 | **179,119** | `4 × 2` (~66%) / `6 × 2` |
+| `tiny-16k` (`--tiny 1 × 1`, core) | 3,461 | 1,882 | 92,197 | 76,395 | 168,592 | `4 × 2` (~62% density) |
