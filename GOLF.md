@@ -58,7 +58,8 @@ distillation, sparsity or weight range—as long as:
 | GF180 | `mingru6-gf180` | `779c52fa51c1` | 4,129,096 | 854,613 | **0.865** | 6L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 188 units, 240 FFN, 35k KD |
 | GF180 | `mingru5-gf180` | `4bb364eff7fe` | 4,062,108 | 770,665 | 0.886 | 5L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 220 units, 30k KD |
 | GF180 | `levels3-units720-steps40k` | `48079bf05481` | 4,091,264 | 196,345 | 0.952 | 1L 3-bit GRU, 720 units, 40k steps |
-| K7 | `mingru6-units504-k7` | `276ecc9b4877` | 23,948,224 | 2,125,097 | **0.786** | 6L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 504 units, 30k KD |
+| K7 | `mingru7-units448-k7` | `404631375f97` | 23,953,472 | 2,288,841 | **0.770** | 7L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 448 units, 512 FFN, 35k KD |
+| K7 | `mingru6-units504-k7` | `276ecc9b4877` | 23,948,224 | 2,125,097 | 0.786 | 6L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 504 units, 30k KD |
 | K7 | `mingru5-units512-k7-v2` | `07dced2ebe5c` | 20,683,264 | 1,808,137 | 0.797 | 5L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 512 units, 30k KD |
 | K7 | `mingru5-units512-k7` | `522520863290` | 20,489,472 | 1,372,937 | 0.855 | 5L 3-bit MinGRU+shift+GLU, 512 units, 20k steps |
 
