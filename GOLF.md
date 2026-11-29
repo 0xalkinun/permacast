@@ -47,7 +47,8 @@ distillation, sparsity or weight range—as long as:
 
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Tiny Tapeout | `tiny-16k` | `f3d42701a650` | 16,024 | 34,893 | **2.861** | 1L 3-bit `[-4, 3]` GRU, 22 units, bottleneck head, KD |
+| Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | **2.732** | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18 units, 2× logit scale, 25k KD |
+| Tiny Tapeout | `tiny-16k` | `f3d42701a650` | 16,024 | 34,893 | 2.861 | 1L 3-bit `[-4, 3]` GRU, 22 units, bottleneck head, KD |
 | ECP5 | `mingru4-ecp5` | `9e74fc770add` | 1,565,082 | 423,283 | **0.986** | 4L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 146 units, 30k KD |
 | ECP5 | `mingru4-units148` | `6d3f3a6f1856` | 1,556,228 | 325,945 | 1.037 | 4L 3-bit MinGRU+shift+GLU, 148 units, 25k steps |
 | ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | 1.097 | 1L 3-bit GRU, 404 units |
