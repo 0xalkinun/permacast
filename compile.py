@@ -217,7 +217,43 @@ def compile(m, matrix=1, vector=None):
     def lane(n, p):
         """Element p of word d from memory n, or of the vector n the lane computes."""
         w = width[n]
+        if n in mul_slot:
+            return f'$signed(mp_{mul_slot[n]}[{w - 1}:0])'
         return f'v_{n}' if n in inline else f'$signed(d_{mem(n)}[{p}*{stride(n)} +: {w}])'
+
+    # Share pipelined vector-lane multipliers across inline muls that never run
+    # in the same op (each op executes exclusively while its pipeline drains).
+    inline_muls = {}
+    for y, op, args in m.code:
+        if y in inline:
+            ms = {y} if op == 'mul' else set()
+            for a in args:
+                if isinstance(a, str) and a in inline_muls:
+                    ms |= inline_muls[a]
+            inline_muls[y] = ms
+    op_muls, mul_users, op_i = {}, {}, len(m.state) + len(m.rand)
+    for y, op, args in m.code:
+        if y not in inline:
+            ms = set().union(*(inline_muls[a] for a in args if isinstance(a, str) and a in inline_muls))
+            if ms:
+                op_muls[op_i] = ms
+                for name in ms:
+                    mul_users.setdefault(name, []).append(op_i)
+            op_i += 1
+    conflicts = {y: set() for y in mul_users}
+    for ms in op_muls.values():
+        for y in ms:
+            conflicts[y] |= ms - {y}
+    mul_slot, mul_slots = {}, []
+    for y in mul_users:
+        used = {mul_slot[c] for c in conflicts[y] if c in mul_slot}
+        s = next((i for i in range(len(mul_slots)) if i not in used), len(mul_slots))
+        if s == len(mul_slots):
+            mul_slots.append([])
+        mul_slot[y] = s
+        mul_slots[s].append(y)
+    slot_cases = [[] for _ in mul_slots]
+    comb_muls = []
 
     # Each operation of the circuit: (comment, destination, rows, columns, what it
     # reads, the result of vector lane p, the column of the last product of a
@@ -274,6 +310,17 @@ def compile(m, matrix=1, vector=None):
                       tail=n - (words(n) - 1) * V - 1)
         else:  # on vectors as late as the latest it reads
             k = max(late.get(n, 0) for n in [a, *rest])
+            if op == 'mul':
+                ea, eb = (a, rest[0]) if width[a] >= width[rest[0]] else (rest[0], a)
+                if y in inline:
+                    late[y] = k + 1
+                    if y in mul_slot:
+                        slot_cases[mul_slot[y]].append((mul_users[y], at(ea, k), at(eb, k),
+                                                        width[ea], width[eb], width[y]))
+                    continue
+                comb_muls.append((len(ops), at(ea, k), at(eb, k), width[ea], width[eb], width[y]))
+                operation(comment, y, rows, 1, '', 'cmp', late=k)
+                continue
             if op == 'shr':
                 result = f'{at(a, k)} >>> {rest[0]}'
             elif op == 'clamp':  # limits outside the bounds of a never apply
@@ -289,6 +336,27 @@ def compile(m, matrix=1, vector=None):
                                 f'always @(posedge clk) v_{y} <= {result};')
             else:
                 operation(comment, y, rows, 1, '', result, late=k)
+    mul_decls, mul_logic = [], []
+    for s, sc in enumerate(slot_cases):
+        wa, wb, wy = max(c[3] for c in sc), max(c[4] for c in sc), max(c[5] for c in sc)
+        mul_decls.append(f'        reg signed [{wy - 1}:0] mp_{s};')
+        arms = [f'                {", ".join(map(str, ois))}: begin ma_{s} = {ea}; mb_{s} = {eb}; end'
+                for ois, ea, eb, _, _, _ in sc]
+        mul_logic.append(f'        reg signed [{wa - 1}:0] ma_{s}; reg signed [{wb - 1}:0] mb_{s};\n'
+                         f'        always @* begin ma_{s} = 0; mb_{s} = 0; case (op)\n'
+                         + '\n'.join(arms) + f'\n            endcase end\n'
+                         f'        always @(posedge clk) mp_{s} <= ma_{s} * mb_{s};')
+    if comb_muls:
+        wa = max(c[3] for c in comb_muls)
+        wb = max(c[4] for c in comb_muls)
+        wy = max(c[5] for c in comb_muls)
+        arms = [f'                {oi}: begin cma = {ea}; cmb = {eb}; end'
+                for oi, ea, eb, _, _, _ in comb_muls]
+        mul_logic.append(f'        reg signed [{wa - 1}:0] cma; reg signed [{wb - 1}:0] cmb;\n'
+                         f'        always @* begin cma = 0; cmb = 0; case (op)\n'
+                         + '\n'.join(arms) + f'\n            endcase end\n'
+                         f'        wire signed [{wy - 1}:0] cmp = cma * cmb;')
+    computed = mul_decls + computed + mul_logic
     emit = len(ops)
     operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J2)}; ', late=1)
     for h, a in m.next.items():

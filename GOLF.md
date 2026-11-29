@@ -68,7 +68,8 @@ Compile the pinned canonical model **`levels3-units404`** (SHA-256
 
 | Entry | Matrix × Vector | Ticks/step | Clock, MHz | Steps/s | Logic cells | BRAMs |
 | --- | --- | --- | --- | --- | --- | --- |
-| `compile.py` (`70751cb`) | 256 × 4 | 2,721 | 72.1 | **26,495** | 52,625 | 133 |
+| `compile.py` (shared vec mul) | 256 × 4 | 2,721 | 77.1 | **28,327** | 52,727 | 133 |
+| `compile.py` (`70751cb`) | 256 × 4 | 2,721 | 72.1 | 26,495 | 52,625 | 133 |
 | `compile.py` (`2fefbaf`) | 256 × 4 | 2,721 | 70.4 | 25,890 | 42,055 | 133 |
 
 ## Track 3: Baseline Bounty

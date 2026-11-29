@@ -191,6 +191,40 @@ add o e h1
 clamp y o -50 50
 out y
 ''', [0, 1, 1, 0, 1, 0], 1, (64, 4)),
+    # Shared vector-lane multipliers: two conflicting inline muls in one op
+    # (a*b + c*d), chained inline muls ((a*b)*c), and multiple non-inline muls.
+    ('''permacast 0
+in x 2
+state h 4 -50 50
+const E 2 4
+3 -2 4 -1
+-2 5 -3 2
+const A 4
+2 -3 4 -1
+const B 4
+-1 2 -2 3
+const W 4 4
+1 0 -1 1
+0 1 1 -1
+-1 1 0 1
+1 -1 1 0
+row e E x
+mul p1 e A
+mul p2 h B
+add ps p1 p2
+shr s1 ps 2
+clamp h1 s1 -50 50
+mul q1 e B
+mul q2 q1 A
+shr s2 q2 3
+add s3 s2 h1
+clamp h2 s3 -50 50
+next h h2
+mul y1 e A
+matmul m W y1
+mul y2 m B
+out y2
+''', [0, 1, 1, 0, 1, 0, 1], 1, (4, 2)),
 ]
 
 assert [vector_lanes(n) for n in (1, 2, 4, 32, 256, 512, 1024)] == [1, 2, 4, 4, 4, 8, 16]
