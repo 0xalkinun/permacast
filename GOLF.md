@@ -45,6 +45,8 @@ distillation, sparsity or weight range—as long as:
 
 ### Current Leaderboard (TinyStories valid, bits per byte — lower is better)
 
+> **Transparency note:** Entries marked `KD` were distilled during training from an external BF16 ByteTransformer teacher trained solely on `stories-train.txt` (v1: 27.5M, `0.707 bpb`; v2: 51.1M, `0.639 bpb`). The teacher is used only for training loss and discarded before export—every exported `.pc` model is a standalone, bit-exact `SPEC.md v0` integer circuit within its stated ROM budget.
+
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | **2.732** | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18 units, 2× logit scale, 25k KD |
