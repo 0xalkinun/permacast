@@ -1,25 +1,23 @@
-// The chip on a surplus Xilinx Kintex-7 XC7K480T PCIe card (YZCA-00338 /
+// Permacast on a surplus Xilinx Kintex-7 XC7K480T PCIe card (YZCA-00338 /
 // YPCB-00338-1P1, part XC7K480T-2FFG1156I), with the pins in k7-480t.xdc.
-// Not yet tried on a board.
 //
-// Runs on the card's 50 MHz clock (AA28) with UART at 115200 baud (DIVIDE=434).
-// Once verified on hardware, an MMCM driven from the 50 MHz or 200 MHz
-// differential clock (AH28/AH27) can raise the fabric clock to 150-200+ MHz.
-// With LOOP set to 1 the chip writes on its own from reset, with no host.
+// Two top modules are provided:
+//   - top      : Default day-1 wrapper using Xilinx BSCANE2 (JTAG USER1, IR=0x02)
+//                as a full-duplex 16-bit byte bridge over the JTAG cable—needs
+//                only the 5 verified board pins (no USB-UART wiring required).
+//                Pair with boards/k7_jtag.py over OpenOCD, or set LOOP=1 for
+//                autonomous generation from reset.
+//   - top_uart : Optional UART wrapper using chip.v once rx/tx GPIO pins are
+//                uncommented in k7-480t.xdc.
 //
-// Important YZCA-00338 bring-up notes:
-//   - Pin AC24 is wired to a board reset line that pulls low if left floating;
-//     this wrapper drives ac24 high and k7-480t.xdc sets UNUSEDPIN PULLUP.
-//   - This server card has no onboard USB-UART IC: test clock/LED heartbeat
-//     with LOOP=1 first, then wire a 3.3V USB-UART to verified GPIO pins (or
-//     add a BSCANE2 JTAG bridge / PCIe host path during bring-up).
-//   - Provide active fan airflow across the low-profile heatsink on an open
-//     desk before prolonged runs.
+// Clocking: CLK_MHZ selects the fabric clock derived from the 50 MHz input
+// (AA28). CLK_MHZ=50 bypasses the MMCM for minimal day-1 bring-up; CLK_MHZ=100,
+// 150, or 200 instantiates MMCME2_BASE (1,200 MHz VCO) and holds reset until
+// locked. Provide active fan airflow across the low-profile heatsink on a desk.
 //
-// To synthesize with open tools (Yosys + openXC7), in the folder where
-// compile.py wrote permacast.v and the .hex files:
-//
-//   yosys -p 'read_verilog ../boards/k7-480t.v ../chip.v permacast.v;
+// Build (Yosys + openXC7, inside the folder where compile.py wrote permacast.v):
+//   yosys -p 'read_verilog ../boards/k7-480t.v permacast.v;
+//       chparam -set CLK_MHZ 150 top;
 //       synth_xilinx -family xc7 -top top -json synth.json'
 //   nextpnr-xilinx --chipdb xc7k480t.bin --xdc ../boards/k7-480t.xdc \
 //       --json synth.json --write pnr.json --fasm chip.fasm
@@ -29,22 +27,201 @@
 //       --part_name xc7k480tffg1156-2 --frm_file chip.frames --output_file chip.bit
 //   openFPGALoader -c ft2232 chip.bit
 //
-// With Vivado (part xc7k480tffg1156-2), add boards/k7-480t.v, chip.v,
-// permacast.v, the .hex files and boards/k7-480t.xdc, set top as the top
-// module, and run synthesis, implementation and bitstream generation.
-module top #(parameter LOOP = 0, parameter DIVIDE = 434) (
-    input clk, rx,
-    output tx, ac24, led_green, led_yellow, led_red
+// Vivado (part xc7k480tffg1156-2): add boards/k7-480t.v, permacast.v, the .hex
+// files, and boards/k7-480t.xdc (plus chip.v if using top_uart), set top as
+// top module, optionally override CLK_MHZ=150 or 200, and generate bitstream.
+
+module k7_clock #(parameter CLK_MHZ = 50) (
+    input  clk_in,
+    output clk_out,
+    output locked
 );
-    reg [3:0] boot = 0;  // holds the chip in reset for its first ticks
-    reg [25:0] beat = 0;
+    generate if (CLK_MHZ == 50) begin : gen_direct
+        BUFG u_bufg (.I(clk_in), .O(clk_out));
+        assign locked = 1'b1;
+    end else begin : gen_mmcm
+        wire clk_fb, clk_fb_buf, clk_raw;
+        MMCME2_BASE #(
+            .BANDWIDTH("OPTIMIZED"),
+            .CLKIN1_PERIOD(20.0),         // 50 MHz AA28 input
+            .DIVCLK_DIVIDE(1),
+            .CLKFBOUT_MULT_F(24.0),       // 1,200 MHz VCO (mid-range for -2)
+            .CLKOUT0_DIVIDE_F(1200.0 / CLK_MHZ)
+        ) u_mmcm (
+            .CLKIN1(clk_in),
+            .CLKFBIN(clk_fb_buf),
+            .CLKFBOUT(clk_fb),
+            .CLKOUT0(clk_raw),
+            .LOCKED(locked),
+            .PWRDWN(1'b0),
+            .RST(1'b0)
+        );
+        BUFG u_fb  (.I(clk_fb),  .O(clk_fb_buf));
+        BUFG u_out (.I(clk_raw), .O(clk_out));
+    end endgenerate
+endmodule
+
+// Minimal 16-bit full-duplex JTAG USER1 byte bridge for permacast.
+//
+// Host -> FPGA (16-bit DR scan):
+//   bit 15    : req_reset (reset seed & model state)
+//   bit 14    : req_tx    (push bits [7:0] as next seed byte or input byte x)
+//   bit 13    : req_ack   (consume pending output byte, clearing out_valid)
+//   bits 7:0  : req_data  (byte payload)
+//
+// FPGA -> Host (returned in the same 16-bit DR scan):
+//   bit 15    : ready_tx  (1 when ready for next seed/input byte)
+//   bit 14    : out_valid (1 when bits [7:0] hold a fresh model output byte)
+//   bit 13    : seeded    (1 once 4-byte seed has been loaded)
+//   bits 7:0  : out_byte  (latest output byte y[7:0])
+module k7_jtag_chip #(parameter LOOP = 0) (
+    input  clk, rst,
+    output activity
+);
+    wire jtag_capture, jtag_drck, jtag_reset, jtag_runtest;
+    wire jtag_sel, jtag_shift, jtag_tck, jtag_tdi, jtag_tms, jtag_update;
+    wire jtag_tdo;
+
+    BSCANE2 #(.JTAG_CHAIN(1)) u_bscan (
+        .CAPTURE(jtag_capture),
+        .DRCK(jtag_drck),
+        .RESET(jtag_reset),
+        .RUNTEST(jtag_runtest),
+        .SEL(jtag_sel),
+        .SHIFT(jtag_shift),
+        .TCK(jtag_tck),
+        .TDI(jtag_tdi),
+        .TMS(jtag_tms),
+        .UPDATE(jtag_update),
+        .TDO(jtag_tdo)
+    );
+
+    // Model control in fabric clock domain.
+    reg [31:0] ticks = 0, seed = 0;
+    reg [2:0]  have = 0;
+    reg        seeded = 0, full = 0, start = 0;
+    reg [7:0]  x = 0, out_byte = 0;
+    reg        out_latched = 0, out_valid = 0;
+    reg        act_toggle = 0;
+    wire       ready, valid;
+    wire signed [31:0] y;
+
+    permacast model (clk, !seeded, start, seed, {24'd0, x}, ready, valid, y);
+
+    wire ready_tx = !seeded || (!full && ready && !start && !out_valid && !out_latched);
+    assign activity = act_toggle;
+
+    // JTAG TCK domain: 16-bit shift register. out_valid rises one fabric cycle
+    // after out_byte is latched, so a CAPTURE observing out_valid=1 reads a
+    // settled out_byte. shreg is static throughout UPDATE-DR.
+    reg [15:0] shreg = 0;
+    assign jtag_tdo = shreg[0];
+    always @(posedge jtag_tck) begin
+        if (jtag_sel && jtag_capture)
+            shreg <= {ready_tx, out_valid, seeded, 5'd0, out_byte};
+        else if (jtag_sel && jtag_shift)
+            shreg <= {jtag_tdi, shreg[15:1]};
+    end
+
+    // Synchronize SEL && UPDATE into fabric clock (fab_clk >> TCK).
+    wire jtag_upd = jtag_sel && jtag_update;
+    reg [2:0] upd_sync = 0;
+    wire got_cmd = upd_sync[1] && !upd_sync[2];
+    wire cmd_rst = got_cmd && shreg[15];
+    wire cmd_tx  = got_cmd && shreg[14];
+    wire cmd_ack = got_cmd && shreg[13];
+    wire [7:0] cmd_data = shreg[7:0];
+
     always @(posedge clk) begin
-        if (boot != 15) boot <= boot + 1;
+        ticks <= ticks + 1;
+        upd_sync <= {upd_sync[1:0], jtag_upd};
+        start <= 0;
+        if (rst || cmd_rst) begin
+            have <= 0; seeded <= 0; full <= 0;
+            out_latched <= 0; out_valid <= 0;
+        end else begin
+            // Stage out_valid one cycle after out_byte for clean CDC capture.
+            if (valid) begin
+                out_byte <= y[7:0];
+                out_latched <= 1;
+                act_toggle <= !act_toggle;
+            end else if (out_latched) begin
+                out_valid <= 1;
+                out_latched <= 0;
+            end else if (cmd_ack) begin
+                out_valid <= 0;
+            end
+
+            if (!seeded) begin
+                seeded <= have == 4;
+                if (LOOP && have != 4) begin
+                    seed <= ticks; have <= 4; x <= 0; full <= 1;
+                end else if (cmd_tx && have != 4) begin
+                    seed <= {cmd_data, seed[31:8]};
+                    have <= have + 1;
+                end
+            end else begin
+                if (LOOP) begin
+                    if (valid) begin x <= y[7:0]; full <= 1; end
+                    if (full && ready && !start && !valid) begin start <= 1; full <= 0; end
+                end else begin
+                    if (cmd_tx) begin x <= cmd_data; full <= 1; end
+                    if (full && ready && !start && !valid && !out_latched && (!out_valid || cmd_ack)) begin
+                        start <= 1; full <= 0;
+                    end
+                end
+            end
+        end
+    end
+endmodule
+
+// Default YZCA-00338 top: 5 verified pins + BSCANE2 JTAG bridge + optional MMCM.
+module top #(parameter LOOP = 0, parameter CLK_MHZ = 50) (
+    input  clk,
+    output ac24, led_green, led_yellow, led_red
+);
+    wire fab_clk, locked, activity;
+    k7_clock #(CLK_MHZ) u_clk (clk, fab_clk, locked);
+
+    reg [3:0]  boot = 0;
+    reg [26:0] beat = 0;
+    always @(posedge fab_clk) begin
+        if (!locked) boot <= 0;
+        else if (boot != 15) boot <= boot + 1;
         beat <= beat + 1;
     end
-    assign ac24 = 1'b1;          // prevent YZCA-00338 board reset on GTS release
-    assign led_green = beat[25]; // ~0.75 Hz heartbeat at 50 MHz
-    assign led_yellow = !tx;     // blinks on serial transmit
-    assign led_red = boot != 15; // on only during power-up reset
-    chip #(DIVIDE) chip (clk, boot != 15, LOOP != 0, rx, tx);
+    wire rst = !locked || (boot != 15);
+
+    assign ac24 = 1'b1;            // prevent YZCA-00338 board reset on GTS release
+    assign led_green = beat[25];   // ~0.75 Hz @ 50 MHz, ~2.2 Hz @ 150 MHz
+    assign led_yellow = activity;  // toggles on every output byte
+    assign led_red = rst;          // on only during power-up / MMCM lock
+
+    k7_jtag_chip #(LOOP) u_jtag (fab_clk, rst, activity);
+endmodule
+
+// Optional GPIO UART top (requires chip.v and uncommented rx/tx pins in k7-480t.xdc).
+module top_uart #(parameter LOOP = 0, parameter CLK_MHZ = 50, parameter DIVIDE = 0) (
+    input  clk, rx,
+    output tx, ac24, led_green, led_yellow, led_red
+);
+    localparam integer UART_DIV = (DIVIDE != 0) ? DIVIDE : (CLK_MHZ * 1000000 + 57600) / 115200;
+    wire fab_clk, locked;
+    k7_clock #(CLK_MHZ) u_clk (clk, fab_clk, locked);
+
+    reg [3:0]  boot = 0;
+    reg [26:0] beat = 0;
+    always @(posedge fab_clk) begin
+        if (!locked) boot <= 0;
+        else if (boot != 15) boot <= boot + 1;
+        beat <= beat + 1;
+    end
+    wire rst = !locked || (boot != 15);
+
+    assign ac24 = 1'b1;
+    assign led_green = beat[25];
+    assign led_yellow = !tx;
+    assign led_red = rst;
+
+    chip #(UART_DIV) u_chip (fab_clk, rst, LOOP != 0, rx, tx);
 endmodule

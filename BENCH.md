@@ -76,4 +76,4 @@ and every CPU run here matches the reference exactly.
 | mingru6-units504-k7 | 512 | 8 | 19,459 | 93,486 | 44,190 | 676 | 24 |
 | mingru6-units504-k7 | 512 | 16 | 17,873 | — | — | — | — |
 | mingru7-units448-k7 | 512 | 8 | 20,655 | 89,452 | 47,579 | 730 | 24 |
-| mingru7-units448-k7 | 512 | 16 | 18,964 | — | — | — | — |
+| mingru7-units448-k7 | 512 | 16 | 18,964 | 125,543 | 72,386 | 730 | 48 |
