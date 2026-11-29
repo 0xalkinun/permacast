@@ -1,15 +1,26 @@
 # Permacast
 
-Permacast is an open-source compiler that turns a trained model into a chip
-that is that model. The weights are built into the chip as read-only memory,
-so there is no external memory and nothing to load. Each model is trained to
-an exact integer specification, and the hardware must match the software
-reference bit for bit.
+Permacast is an open-source compiler that turns a trained neural network into a
+chip that *is* that model. The weights are built into the chip as read-only
+memory, so there is no external memory and nothing to load. Each model is
+trained to an exact integer specification, and the hardware must match the
+software reference bit for bit.
 
 Everything we make is open: the training code, the compiler, the hardware
 source, the test results and, on open processes, the chip layout. We publish
 every measurement against a tuned CPU and a GPU running the same model,
 including the ones we lose.
+
+## Three first-class models
+
+Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
+compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
+
+- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7 and **0.179 mm²** on 130 nm Tiny Tapeout silicon.
+- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy and winning/drawing games against Stockfish 19 Elo 1700–1900 with zero tree search.
+- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **50.8 cm MAE** (**17.6 cm** at 1 s) on completely unseen highway routes.
+
+See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, and 130 nm ASIC measurements.
 
 ## The pieces
 
@@ -18,27 +29,28 @@ short program of integer operations.
 
 | File | What it does |
 |---|---|
-| [SPEC.md](SPEC.md) | Defines the model format |
+| [SPEC.md](SPEC.md) | Defines the model format (scalar `in x n` and vector `in x n lo hi`) |
 | [ref.py](ref.py) | The reference: runs a model and defines what is correct |
-| [cpu.c](cpu.c) | The CPU baseline: runs a model fast on one core |
-| [gpu.py](gpu.py) | The GPU baseline: runs copies of a model side by side on a GPU |
-| [stories.py](stories.py) | Fetches and prepares the text for the stories model |
-| [train.py](train.py) | Trains a model on a text file and exports it |
-| [compile.py](compile.py) | Compiles a model to Verilog |
+| [cpu.c](cpu.c) | The CPU baseline: runs any model fast on one core |
+| [gpu.py](gpu.py) | The GPU baseline: runs copies of any model side by side on a GPU |
+| [stories.py](stories.py) / [train.py](train.py) | Prepares TinyStories and trains byte-level language models |
+| [chess_data.py](chess_data.py) / [train_chess.py](train_chess.py) | Prepares Lichess Stockfish positions and trains zero-search chess models |
+| [driving_data.py](driving_data.py) / [train_driving.py](train_driving.py) | Prepares `comma2k19` highway video clips and trains temporal driving models |
+| [compile.py](compile.py) | Compiles any model to Verilog (FPGA or `--tiny` ASIC logic-ROM) |
 | [tb.v](tb.v) | The testbench that runs a compiled model in a simulator |
 | [chip.v](chip.v) | The chip: a compiled model behind a serial port |
 | [chip_tb.v](chip_tb.v) | The testbench that talks to the chip through its serial port |
-| [boards](boards) | The chip on FPGA boards |
+| [boards](boards) | The chip on FPGA boards (Tang Mega 138K, Kintex-7 XC7K480T) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
-| [bench.py](bench.py) | Measures the chips against the baselines, into [BENCH.md](BENCH.md) |
-| [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries against the reference |
+| [bench.py](bench.py) | Measures chips against CPU and GPU baselines, into [BENCH.md](BENCH.md) |
+| [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation
-needs [Verilator](https://verilator.org). The bench also needs
-[Yosys](https://yosyshq.net/yosys) and
-[nextpnr](https://github.com/YosysHQ/nextpnr) for the ECP5.
+needs [Verilator](https://verilator.org). Dataset extraction for chess and
+driving additionally uses `pyarrow` and `ffmpeg`. FPGA synthesis uses
+[Yosys](https://yosyshq.net/yosys) and [nextpnr](https://github.com/YosysHQ/nextpnr).
 
 ## Test
 
@@ -46,27 +58,33 @@ needs [Verilator](https://verilator.org). The bench also needs
 
 ## Train
 
-The first model learns to continue children's stories, one byte at a time.
-Fetch and prepare the text of
-[TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories), then
-train on it:
+**Language (TinyStories):**
 
     python stories.py
-    python train.py data/stories-train.txt data/stories-valid.txt model.pc
+    python train.py data/stories-train.txt data/stories-valid.txt model.pc --arch mingru
 
-The exported model reads a byte and answers with its choice of the next one.
-Training ends by checking that the reference reproduces the trainer's scores
-exactly, and by scoring the model on held-out text. Options set the number of
-units, the range of the weights and how often the cell runs on each byte;
-`python train.py -h` lists them.
+**Zero-search Chess (Lichess Stockfish):**
+
+    python chess_data.py
+    python train_chess.py data/chess-train.bin data/chess-valid.bin chess.pc
+
+**Driving (`comma2k19` highway camera → path):**
+
+    python driving_data.py
+    python train_driving.py data/driving-train.bin data/driving-valid.bin driving.pc
+
+Each trainer ends by checking that [ref.py](ref.py) reproduces its scores bit
+for bit and evaluating held-out performance. Verify any model and simulate its
+compiled Verilog in one command:
+
+    python golf.py model.pc --valid data/stories-valid.txt --sim 256
 
 ## Simulate
 
 The compiler builds a chip from lanes that work side by side: matrix lanes,
 which only multiply and add, and vector lanes, which do the rest. More lanes
-make a faster and larger chip. Compile a model with 32 matrix lanes and 4
-vector lanes, simulate it on the bytes of any file, and compare with the
-reference:
+make a faster and larger chip. Add `--tiny` for standard-cell logic ROMs and
+streaming `argmax` targeting Tiny Tapeout ASICs.
 
     python compile.py model.pc out 32 4
     cd out
@@ -75,34 +93,28 @@ reference:
     ./obj/sim +in=input +out=output
     python ../ref.py ../model.pc < input | cmp - output
 
-To simulate the whole chip writing 300 bytes on its own, through its serial
-port, in the same folder:
+For vector-input models (`in x n lo hi`, such as chess or driving), pass
+`+vec=N` to `./obj/sim` with space-separated decimal inputs.
+
+To simulate a standalone serial chip writing 300 bytes on its own:
 
     verilator --binary -Wno-WIDTH --top chip_tb ../chip_tb.v ../chip.v \
         permacast.v --Mdir obj_chip -o sim
     ./obj_chip/sim +seed=1 +loop=300 +out=story
 
-The file story holds the seed the chip took, then the bytes it wrote.
-[chip.v](chip.v) describes the serial protocol.
-
 ## Run on a board
 
 [boards](boards) puts the chip on a Sipeed Tang Mega 138K Dock
 ([tang-mega-138k.v](boards/tang-mega-138k.v)) and a surplus Xilinx Kintex-7
-XC7K480T PCIe card ([k7-480t.v](boards/k7-480t.v)), though neither has been
-tried on a board yet. Once a board is loaded, this lets the chip write, and
-checks every byte against the reference:
+XC7K480T PCIe card ([k7-480t.v](boards/k7-480t.v), with a default `BSCANE2`
+JTAG byte bridge paired with [k7_jtag.py](boards/k7_jtag.py), plus optional
+UART), though neither has been tried on physical hardware yet.
 
     python host.py /dev/ttyUSB1 model.pc
 
 ## Bench
 
     python bench.py model.pc --lanes 1 32 256 --valid data/stories-valid.txt
-
-This scores the model on held-out text and times both baselines on it. For each
-number of matrix lanes it checks the compiled circuit against the reference,
-counts its clock ticks per step, and builds it for a Lattice ECP5 to get its
-size and fastest clock.
 
 ## Principles
 
