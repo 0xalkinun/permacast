@@ -26,6 +26,11 @@ and every CPU run here matches the reference exactly.
 | levels7-units340 | 34ed38242a89 | 1,590,024 | 101,985 | 1.106 | 111,688 | 11,621 | 2,196,841 |
 | levels3-units600-steps40k | 6f03816c5051 | 2,999,744 | 166,225 | 0.989 | 57,237 | 11,234 | 1,642,367 |
 | levels3-units720-steps40k | 48079bf05481 | 4,091,264 | 196,345 | 0.952 | 44,993 | 11,184 | 1,337,703 |
+| tiny-16k-v3 | e255d2b8224d | 16,154 | 42,101 | 2.732 | 593,042 | 7,641 | 2,716,698 |
+| mingru6-ecp5 | 42c760c221ef | 1,582,064 | 507,445 | 0.971 | 35,559 | 2,044 | 794,460 |
+| mingru6-gf180 | 779c52fa51c1 | 4,129,096 | 854,613 | 0.865 | 19,616 | 1,751 | 580,902 |
+| mingru6-units504-k7 | 276ecc9b4877 | 23,948,224 | 2,125,097 | 0.786 | 6,463 | 1,496 | 254,153 |
+| mingru7-units448-k7 | 404631375f97 | 23,953,472 | 2,288,841 | 0.770 | 6,649 | 1,372 | 242,860 |
 
 ## Chips
 
@@ -59,3 +64,16 @@ and every CPU run here matches the reference exactly.
 | levels3-units720-steps40k | 1 | 1 | 1,315,153 | does not fit |  |  |  |  |  |
 | levels3-units720-steps40k | 32 | 4 | 42,348 | does not fit |  |  |  |  |  |
 | levels3-units720-steps40k | 256 | 4 | 5,948 | does not fit |  |  |  |  |  |
+
+## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
+
+- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` `f136d86` with shared vector-lane multipliers).
+- **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7 -top top` with `boards/k7-480t.v` and `chip.v`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
+- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up (`#6` / `#7`); to beat 1-core `cpu.c` (`6,649` steps/s) on `mingru7-units448-k7`, `512 × 8` requires >138 MHz (`512 × 16` requires >126 MHz), while 1-stream RTX 3090 (`1,372` steps/s) is already beaten at 50 MHz (`2,421` steps/s).
+
+| Model | Matrix lanes | Vector lanes | Ticks per step | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| mingru6-units504-k7 | 512 | 8 | 19,459 | 93,486 | 44,190 | 676 | 24 |
+| mingru6-units504-k7 | 512 | 16 | 17,873 | — | — | — | — |
+| mingru7-units448-k7 | 512 | 8 | 20,655 | 89,452 | 47,579 | 730 | 24 |
+| mingru7-units448-k7 | 512 | 16 | 18,964 | — | — | — | — |

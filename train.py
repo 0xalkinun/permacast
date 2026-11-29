@@ -347,7 +347,11 @@ def evaluate(text, data, windows=2048, device='cuda'):
     """The bits per byte of an exported model on the first windows of the data,
     each TIME bytes long and begun from zero state."""
     torch.backends.cuda.matmul.allow_tf32 = False
-    model = Model(text.replace(CHOOSE, 'out y\n'))
+    model = Model(text)
+    if 'y' in model.shape and model.shape['y'] == (256,):
+        stop = next(i for i, op in enumerate(model.code) if op[0] == 'y')
+        model.code = model.code[:stop + 1]
+        model.output = 'y'
     consts = {n: torch.tensor(c, dtype=torch.float, device=device) for n, c in model.const.items()}
     x = torch.from_numpy(data[:windows * (TIME + 1)].reshape(windows, TIME + 1).copy()).long()
     total = 0
