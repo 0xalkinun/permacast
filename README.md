@@ -111,6 +111,9 @@ JTAG byte bridge paired with [k7_jtag.py](boards/k7_jtag.py), plus optional
 UART), though neither has been tried on physical hardware yet.
 
     python host.py /dev/ttyUSB1 model.pc
+    python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
+    python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
+    python boards/k7_jtag.py --verify models/driving-k7.pc --data data/driving-valid.bin --steps 100
 
 ## Bench
 

@@ -6,11 +6,12 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from math import prod
 from pathlib import Path
 
 import numpy as np
 
-from compile import vector_lanes
+from compile import out_bytes_for, vector_lanes
 from ref import Model
 
 ROOT = Path(__file__).parent
@@ -64,7 +65,7 @@ def cpu(text, data, seed, vec=0):
                               check=True, capture_output=True).stdout.decode()
 
 
-def simulate(text, bench, lanes, *runs, tiny=False, vec=0):
+def simulate(text, bench, lanes, *runs, tiny=False, vec=0, params=(), extra_files=()):
     """What a testbench writes on each of its runs, each the bytes it reads and
     its settings, for a model compiled with its matrix and vector lanes, in
     Verilator. The simulations are short, so the C++ that Verilator writes is
@@ -77,8 +78,16 @@ def simulate(text, bench, lanes, *runs, tiny=False, vec=0):
         Path(tmp, 'model.pc').write_text(text)
         extra = ['--tiny'] if tiny else []
         run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', *map(str, lanes), *extra)
+        written = []
+        for name, src in extra_files:
+            Path(tmp, name).write_text(src)
+            written.append(name)
+        top = Path(bench[0]).stem
+        srcs = [f if Path(tmp, f).exists() else ROOT / f for f in bench]
+        extra_srcs = [w for w in written if w not in bench]
         run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
-            '--top', bench[0][:-2], *(ROOT / f for f in bench), 'permacast.v', '--Mdir', 'obj', '-o', 'sim')
+            *(f'-G{k}={v}' for k, v in params), '--top', top, *srcs, *extra_srcs, 'permacast.v',
+            '--Mdir', 'obj', '-o', 'sim')
         outs = []
         for data, settings in runs:
             if vec:
@@ -123,6 +132,132 @@ def outputs(text, data, seed, lanes, tiny=False):
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
     assert cpu(text, data, seed, vec=vec) == expected, text
     assert simulate(text, ['tb.v'], lanes, (data, {'seed': seed}), tiny=tiny, vec=vec) == [expected], (lanes, tiny, text)
+
+
+JTAG_TB = '''\
+module BSCANE2 #(parameter JTAG_CHAIN = 1) (
+    output CAPTURE, DRCK, RESET, RUNTEST, SEL, SHIFT, TCK, TDI, TMS, UPDATE,
+    input TDO
+);
+    assign CAPTURE = jtag_tb.j_cap, DRCK = jtag_tb.j_tck, RESET = 1'b0, RUNTEST = 1'b0;
+    assign SEL = jtag_tb.j_sel, SHIFT = jtag_tb.j_sh, TCK = jtag_tb.j_tck;
+    assign TDI = jtag_tb.j_tdi, TMS = 1'b0, UPDATE = jtag_tb.j_upd;
+    assign jtag_tb.j_tdo = TDO;
+endmodule
+
+module jtag_tb #(parameter OUT_LEN = 1, parameter OUT_BYTES = 1, parameter OUT_SIGNED = 0);
+    reg clk = 0, rst = 1;
+    reg j_sel = 0, j_cap = 0, j_sh = 0, j_tck = 0, j_tdi = 0, j_upd = 0;
+    wire j_tdo, activity;
+    reg [31:0] seed, raw;
+    reg [8191:0] path;
+    integer in, out, vec, c, v, vi, i, b_idx, e_idx;
+    integer signed sval;
+    reg [15:0] resp;
+
+    k7_jtag_chip #(0, OUT_LEN, OUT_BYTES) dut (clk, rst, activity);
+    always #1 clk = ~clk;
+
+    task tck_pulse;
+        begin
+            repeat (3) @(posedge clk);
+            j_tck <= 1;
+            repeat (3) @(posedge clk);
+            j_tck <= 0;
+        end
+    endtask
+
+    task scan16(input [15:0] tx, output [15:0] rx);
+        integer k;
+        begin
+            rx = 0;
+            j_sel <= 1; j_cap <= 1; j_sh <= 0; j_upd <= 0;
+            tck_pulse;
+            j_cap <= 0; j_sh <= 1;
+            for (k = 0; k < 16; k = k + 1) begin
+                j_tdi <= tx[k];
+                rx[k] = j_tdo;
+                tck_pulse;
+            end
+            j_sh <= 0; j_upd <= 1;
+            tck_pulse;
+            j_upd <= 0; j_sel <= 0;
+            repeat (8) @(posedge clk);
+        end
+    endtask
+
+    task read_step;
+        begin
+            for (e_idx = 0; e_idx < OUT_LEN; e_idx = e_idx + 1) begin
+                raw = 0;
+                for (b_idx = 0; b_idx < OUT_BYTES; b_idx = b_idx + 1) begin
+                    scan16(16'h0000, resp);
+                    while (!resp[14]) scan16(16'h0000, resp);
+                    raw[8 * b_idx +: 8] = resp[7:0];
+                    scan16(16'h2000, resp);
+                end
+                if (OUT_SIGNED) begin
+                    if (OUT_BYTES == 1) sval = {{24{raw[7]}}, raw[7:0]};
+                    else if (OUT_BYTES == 2) sval = {{16{raw[15]}}, raw[15:0]};
+                    else sval = raw;
+                    $fwrite(out, "%0d%s", sval, e_idx == OUT_LEN - 1 ? "\\n" : " ");
+                end else begin
+                    $fwrite(out, "%0d%s", raw, e_idx == OUT_LEN - 1 ? "\\n" : " ");
+                end
+            end
+        end
+    endtask
+
+    initial begin
+        if (!$value$plusargs("seed=%d", seed)) $finish;
+        if (!$value$plusargs("in=%s", path)) $finish;
+        if (!$value$plusargs("vec=%d", vec)) vec = 0;
+        in = $fopen(path, vec ? "r" : "rb");
+        if (!$value$plusargs("out=%s", path)) $finish;
+        out = $fopen(path, "w");
+        repeat (6) @(posedge clk);
+        rst <= 0;
+        repeat (6) @(posedge clk);
+        scan16(16'h8000, resp);
+        for (i = 0; i < 4; i = i + 1) scan16(16'h4000 | {8'd0, seed[8 * i +: 8]}, resp);
+        if (vec) begin
+            while ($fscanf(in, "%d", v) == 1) begin
+                scan16(16'h0000, resp);
+                while (!resp[15]) scan16(16'h0000, resp);
+                scan16(16'h4000 | {8'd0, v[7:0]}, resp);
+                for (vi = 1; vi < vec; vi = vi + 1) begin
+                    if ($fscanf(in, "%d", v) != 1) $finish;
+                    scan16(16'h4000 | {8'd0, v[7:0]}, resp);
+                end
+                read_step;
+            end
+        end else begin
+            for (c = $fgetc(in); c >= 0; c = $fgetc(in)) begin
+                scan16(16'h4000 | {8'd0, c[7:0]}, resp);
+                read_step;
+            end
+        end
+        $finish;
+    end
+endmodule
+'''
+
+
+def chip_bridges(text, data, seed, lanes):
+    """Verify both UART (chip.v) and Kintex-7 JTAG (boards/k7-480t.v) bridges bit for bit."""
+    model = Model(text, seed)
+    vec = model.shape[model.input][0] if model.shape[model.input] else 0
+    out_len = prod(model.shape[model.output])
+    out_lo, out_hi = model.range[model.output]
+    out_bytes = out_bytes_for(out_lo, out_hi)
+    out_signed = int(out_lo < 0)
+    expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
+    params = [('OUT_LEN', out_len), ('OUT_BYTES', out_bytes), ('OUT_SIGNED', out_signed)]
+    uart_out = simulate(text, ['chip_tb.v', 'chip.v'], lanes, (data, {'seed': seed}), vec=vec, params=params)[0]
+    assert uart_out == expected, ('uart', uart_out, expected)
+    jtag_out = simulate(text, ['jtag_tb.v', 'boards/k7-480t.v'], lanes, (data, {'seed': seed}),
+                        vec=vec, params=params, extra_files=[('jtag_tb.v', JTAG_TB)])[0]
+    assert jtag_out == expected, ('jtag', jtag_out, expected)
 
 
 def chip(text, data, seed, lanes):
@@ -348,6 +483,18 @@ out y
     vec_rec_data = rng.integers(-128, 128, (15, 5)).tolist()
     for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((1, 1), True)]:
         checks.append(pool.submit(outputs, vec_rec, vec_rec_data, 1, lns, tiny_flag))
+    # UART (chip.v) + K7 JTAG (boards/k7-480t.v) across all 3 I/O shapes:
+    # scalar 1B (language), vector 2B unsigned >255 (chess), vector 2B signed multi-out (driving).
+    vec_u16 = '\n'.join([
+        'permacast 0', 'in x 7 0 1',
+        'const W1 4 7', '1 -1 0 1 -1 1 0', '-1 1 1 0 1 -1 1', '0 1 -1 1 0 1 -1', '1 0 1 -1 1 0 1',
+        'const Wy 270 4', *(' '.join(map(str, r)) for r in rng.integers(-2, 3, (270, 4)).tolist()),
+        'const by 270', ' '.join(['0'] * 260 + ['10'] * 10),
+        'matmul h W1 x', 'matmul y0 Wy h', 'add y y0 by', 'argmax choice y', 'out choice',
+    ]) + '\n'
+    checks.append(pool.submit(chip_bridges, tiny_stream, [0, 1, 2, 3, 2, 1], 7, (1, 1)))
+    checks.append(pool.submit(chip_bridges, vec_u16, vec_ff_data[:6], 1, (4, 2)))
+    checks.append(pool.submit(chip_bridges, vec_rec, vec_rec_data[:6], 1, (4, 2)))
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()

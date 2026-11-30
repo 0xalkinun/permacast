@@ -19,11 +19,11 @@
 //
 // If nextpnr reports that the chip cannot keep up with 50 MHz, it needs a
 // slower clock from one of the FPGA's PLLs.
-module top #(parameter LOOP = 0) (
+module top #(parameter LOOP = 0, parameter OUT_LEN = 1, parameter OUT_BYTES = 1) (
     input clk, reset_n, rx,
     output tx
 );
     reg [3:0] boot = 0;  // holds the chip in reset for its first ticks
     always @(posedge clk) if (boot != 15) boot <= boot + 1;
-    chip #(434) chip (clk, boot != 15 || !reset_n, LOOP != 0, rx, tx);
+    chip #(434, OUT_LEN, OUT_BYTES) chip (clk, boot != 15 || !reset_n, LOOP != 0, rx, tx);
 endmodule
