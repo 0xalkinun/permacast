@@ -318,16 +318,152 @@ def paragraph(text, indent=''):
     return textwrap.fill(text, 79, subsequent_indent=indent, break_on_hyphens=False) + '\n'
 
 
+FAST_MODELS = [
+    ROOT / 'models/tiny-16k-v3.pc',
+    ROOT / 'models/mingru6-ecp5.pc',
+    ROOT / 'models/mingru7-units448-k7.pc',
+    ROOT / 'models/chess-k7.pc',
+    ROOT / 'models/driving-k7.pc',
+]
+
+
+def _torture_models():
+    """Synthetic edge-case models covering every SPEC.md op, wide bounds, odd dims, scalar & vector inputs."""
+    rng = np.random.default_rng(42)
+    out = []
+    for k, (vec, high, weights, bhigh) in enumerate([
+        (False, 100, 3, 50),    # 3-bit weights, scalar input
+        (False, 600, 15, 2),    # wide 16/32-bit activations & sums, scalar input
+        (True, 127, 3, 50),     # 3-bit weights, vector input with odd dims
+        (True, 400, 127, 2),    # 8-bit weights, wide activations, vector input
+    ]):
+        i, m, n = (33, 37, 41) if k % 2 else (17, 19, 23)
+        def cmat(name, *shape, h):
+            rows = rng.integers(-h, h + 1, shape).reshape(-1, shape[-1]).tolist()
+            return [f'const {name} ' + ' '.join(map(str, shape))] + [' '.join(map(str, r)) for r in rows]
+        inp = f'in x {m} -{min(high, 128)} {min(high, 127)}' if vec else f'in x {i}'
+        first = 'add e x b0' if vec else 'row e E x'
+        extra_c = cmat('b0', m, h=min(high, 50)) if vec else cmat('E', i, m, h=min(high, 100))
+        text = '\n'.join([
+            'permacast 0', inp, f'state h {n} -{high} {high}', f'state o {m} -15 15',
+            *extra_c, *cmat('W', n, m, h=weights), *cmat('R', n, n, h=weights),
+            *cmat('U', n, n, h=weights), *cmat('b', n, h=bhigh),
+            *cmat('V', m, n, h=weights), *cmat('T', 8, h=min(high, 100)),
+            f'rand dice {m} 3', f'rand coin {n} 1',
+            first, 'matmul p W e', f'shr p1 p {8 if weights > 20 else 0}', 'matmul r R p1',
+            'matmul q U h', 'add s r q', 'mul t s b',
+            'shr u t 4', 'sub v u h', f'clamp w v -{high} {high}', 'next h w', 'matmul y V w',
+            'take luck T dice', 'add lucky y luck', 'argmax pick lucky', 'mul z lucky o',
+            'shr f z 3', 'clamp c f -15 15', 'next o c', f'out {"pick" if k == 0 else "lucky"}',
+        ]) + '\n'
+        data = (rng.integers(-min(high, 128), min(high, 127) + 1, (16, m)).tolist()
+                if vec else bytes(rng.integers(0, i, 16).tolist()))
+        out.append((f'torture_{k}', text, data, 1 + k * 997))
+    return out
+
+
+def run_fast_bench(paths, only='all', streams=STREAMS, save=None, compare=None):
+    """Fast (~20s) bit-exact verification + baseline throughput benchmark with optional JSON compare."""
+    paths = paths or [p for p in FAST_MODELS if p.exists()]
+    do_cpu = only in ('all', 'cpu')
+    do_gpu = only in ('all', 'gpu')
+    prev = json.loads(Path(compare).read_text()) if compare else None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cpu_bin = Path(tmp) / 'cpu'
+        if do_cpu:
+            run('cc', '-O3', '-march=native', '-fwrapv', '-o', cpu_bin, ROOT / 'cpu.c')
+        if do_gpu:
+            import gpu
+
+        # 1. Edge-case bit-exact torture tests
+        for name, text, data, seed in _torture_models():
+            model = Model(text, seed)
+            expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
+            if do_cpu:
+                mp = Path(tmp) / f'{name}.pc'
+                mp.write_text(text)
+                res = subprocess.run([cpu_bin, mp, str(seed)], input=encode_inputs(model, data),
+                                     capture_output=True, check=True)
+                assert res.stdout.decode() == expected, f'{name}: cpu.c mismatch'
+            if do_gpu:
+                gpu.speed(text, 16, 1)
+                gpu.speed(text, 16, 16)
+
+        # 2. Real model benchmarks (bit-exact checked)
+        results = {}
+        rows = []
+        ratios = {'cpu': [], 'gpu_1': [], 'gpu_b': []}
+        for p in paths:
+            text = p.read_text()
+            model = Model(text)
+            rec = {}
+            if do_cpu:
+                probe = inputs(model, 16)
+                res0 = subprocess.run([cpu_bin, p.resolve()], input=encode_inputs(model, probe),
+                                      capture_output=True, check=True)
+                assert res0.stdout.decode() == outputs(text, probe), f'{p.stem}: cpu.c mismatch'
+                est = max(1.0, float(res0.stderr.decode().split()[0]))
+                n_steps = max(256, min(40000, int(round(est * 0.45))))
+                block = encode_inputs(model, inputs(model, 128))
+                reps, rem = divmod(n_steps, 128)
+                payload = block * reps + (encode_inputs(model, inputs(model, rem)) if rem else b'')
+                best = 0.0
+                for _ in range(2):
+                    r = subprocess.run([cpu_bin, p.resolve()], input=payload, capture_output=True, check=True)
+                    best = max(best, float(r.stderr.decode().split()[0]))
+                rec['cpu'] = best
+            if do_gpu:
+                g1_est = gpu.speed(text, 64, 1)
+                g1_steps = max(200, min(50000, int(round(g1_est * 0.4))))
+                rec['gpu_1'] = gpu.speed(text, g1_steps, 1)
+                gb_est = gpu.speed(text, 32, streams)
+                gb_steps = max(64, min(4000, int(round(gb_est * 0.4))))
+                rec['gpu_b'] = gpu.speed(text, gb_steps, streams) * streams
+            results[p.stem] = rec
+
+            def fmt(key):
+                if key not in rec:
+                    return '—'
+                val = rec[key]
+                if prev and p.stem in prev and key in prev[p.stem] and prev[p.stem][key] > 0:
+                    ratio = val / prev[p.stem][key]
+                    ratios[key].append(ratio)
+                    return f'{round(val):,} ({ratio:.2f}×)'
+                return f'{round(val):,}'
+
+            rows.append([p.stem, fmt('cpu'), fmt('gpu_1'), fmt('gpu_b')])
+
+    if prev:
+        gmean = lambda xs: float(np.exp(np.mean(np.log(xs)))) if xs else None
+        rows.append([
+            '**geomean**',
+            *(f'**{gmean(ratios[k]):.2f}×**' if ratios[k] else '—' for k in ('cpu', 'gpu_1', 'gpu_b')),
+        ])
+    print(table(['Model', 'CPU 1-core s/s', 'GPU 1-stream s/s', f'GPU {streams:,} s/s'], rows), end='')
+    if save:
+        Path(save).write_text(json.dumps(results, indent=2) + '\n')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('models', nargs='+', type=Path)
+    parser.add_argument('models', nargs='*', type=Path)
     parser.add_argument('--lanes', nargs='+', type=int, default=[1, 32, 256], help='matrix lanes')
     parser.add_argument('--valid', type=Path, help='held-out text to score the models on')
+    parser.add_argument('--fast', action='store_true', help='fast bit-exact verify + baseline speed loop')
+    parser.add_argument('--only', choices=['all', 'cpu', 'gpu'], default='all', help='subset for --fast')
+    parser.add_argument('--save', type=Path, help='save JSON speeds from --fast')
+    parser.add_argument('--compare', type=Path, help='compare --fast speeds against a saved JSON')
     parser.add_argument('--energy', action='store_true', help='measure NVML GPU + RAPL CPU Watts and Joules/step')
     parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
-    parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy')
+    parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy/--fast')
     parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
     args = parser.parse_args()
+    if args.fast:
+        run_fast_bench(args.models, only=args.only, streams=args.streams, save=args.save, compare=args.compare)
+        sys.exit(0)
+    if not args.models:
+        parser.error('the following arguments are required: models')
     if args.energy:
         run_energy_bench(args.models, seconds=args.seconds, streams=args.streams, json_out=args.json)
         sys.exit(0)
