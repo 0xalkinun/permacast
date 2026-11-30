@@ -445,20 +445,124 @@ def run_fast_bench(paths, only='all', streams=STREAMS, save=None, compare=None):
         Path(save).write_text(json.dumps(results, indent=2) + '\n')
 
 
+RTL_MODELS = [
+    (ROOT / 'models/levels3-units404.pc', 256, 4, 1),
+    (ROOT / 'models/mingru7-units448-k7.pc', 512, 64, 8),
+    (ROOT / 'models/chess-k7.pc', 512, 64, 8),
+    (ROOT / 'models/driving-k7.pc', 512, 64, 8),
+]
+
+
+def _synth_xc7(tmp):
+    """Run Yosys XC7 synthesis and return (luts, ffs, ramb36, ramb18, dsp48)."""
+    run('yosys', '-q', '-p',
+        'read_verilog permacast.v; synth_xilinx -family xc7 -top permacast; tee -o stat.txt stat',
+        cwd=tmp)
+    out = (Path(tmp) / 'stat.txt').read_text()
+    if '=== design hierarchy ===' in out:
+        out = out.split('=== design hierarchy ===')[-1]
+    def grab(pat):
+        return sum(int(m) for m in re.findall(pat, out, re.M))
+    luts = grab(r'^\s*(\d+)\s+LUT[1-6]\b')
+    ffs = grab(r'^\s*(\d+)\s+FD[A-Z0-9_]*\b')
+    r36 = grab(r'^\s*(\d+)\s+RAMB36E1\b')
+    r18 = grab(r'^\s*(\d+)\s+RAMB18E1\b')
+    dsp = grab(r'^\s*(\d+)\s+DSP48E1\b')
+    return luts, ffs, r36, r18, dsp
+
+
+def run_rtl_bench(paths, lanes=None, vector=None, unroll=None, synth_k7=False, save=None, compare=None):
+    """Fast bit-exact Verilator tick (and optional Yosys XC7 area) loop for compile.py."""
+    prev = json.loads(Path(compare).read_text()) if compare else None
+    specs = ([(p, lanes or 512, vector or vector_lanes(lanes or 512), unroll or 1) for p in paths]
+             if paths else
+             [(p, lanes or L, vector or V, unroll or U) for p, L, V, U in RTL_MODELS])
+
+    # 1. Bit-exact Verilator torture tests (odd dims, wide bounds, scalar & vector inputs)
+    u_torture = max(s[3] for s in specs)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text, data, seed in _torture_models():
+            m = Model(text, seed)
+            vec = m.shape[m.input][0] if m.shape[m.input] else 0
+            exp = ''.join(' '.join(map(str, m.step(x))) + '\n' for x in data[:8])
+            tdir = Path(tmp) / name
+            tdir.mkdir()
+            (tdir / 'model.pc').write_text(text)
+            L_t, V_t = max(16, u_torture), max(4, u_torture)
+            run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', str(L_t), str(V_t), str(u_torture), cwd=tdir)
+            run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                '--top', 'tb', ROOT / 'tb.v', 'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tdir)
+            (tdir / 'in').write_bytes(encode_inputs(m, data[:8]))
+            run('./obj/sim', '+in=in', '+out=out', f'+seed={seed}', *([f'+vec={vec}'] if vec else []), cwd=tdir)
+            assert (tdir / 'out').read_text() == exp, f'{name}: RTL differs from ref.py (U={u_torture})'
+
+    # 2. Measure flagship models (bit-exact in Verilator, optional XC7 synthesis)
+    results, rows, ratios = {}, [], []
+    for p, L, V, U in specs:
+        text = p.read_text()
+        m = Model(text)
+        data = inputs(m, 4)
+        vec = m.shape[m.input][0] if m.shape[m.input] else 0
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'in').write_bytes(encode_inputs(m, data))
+            run(sys.executable, ROOT / 'compile.py', p.resolve(), '.', str(L), str(V), str(U), cwd=tmp)
+            run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                '--top', 'tb', ROOT / 'tb.v', 'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tmp)
+            ticks = int(run('./obj/sim', '+in=in', '+out=out', *([f'+vec={vec}'] if vec else []), cwd=tmp).split()[0])
+            assert (Path(tmp) / 'out').read_text() == outputs(text, data), f'{p.stem}: RTL differs from ref.py'
+            sps150 = 150e6 / ticks
+            rec = {'L': L, 'V': V, 'U': U, 'ticks': ticks, 'sps150': sps150}
+            if synth_k7 and 'k7' in p.stem:
+                luts, ffs, r36, r18, dsp = _synth_xc7(tmp)
+                rec.update({'luts': luts, 'ffs': ffs, 'r36': r36, 'r18': r18, 'dsp': dsp})
+            results[p.stem] = rec
+            t_str = f'{ticks:,}'
+            s_str = f'{round(sps150):,}'
+            if prev and p.stem in prev and prev[p.stem]['ticks'] > 0:
+                ratio = prev[p.stem]['ticks'] / ticks
+                ratios.append(ratio)
+                s_str = f'{round(sps150):,} ({ratio:.2f}×)'
+            row = [p.stem, f'{L}×{V}×{U}', t_str, s_str]
+            if synth_k7:
+                if 'luts' in rec:
+                    row += [f"{rec['luts']:,}", f"{rec['ffs']:,}", f"{rec['r36']}+{rec['r18']}", f"{rec['dsp']}"]
+                else:
+                    row += ['—', '—', '—', '—']
+            rows.append(row)
+    if prev and ratios:
+        gm = float(np.exp(np.mean(np.log(ratios))))
+        rows.append(['**geomean**', '', '', f'**{gm:.2f}×**'])
+    cols = ['Model', 'L×V×U', 'Ticks/step', 'Proj @ 150 MHz']
+    if synth_k7:
+        cols += ['LUTs', 'FFs', 'R36+R18', 'DSPs']
+    print(table(cols, rows), end='')
+    if save:
+        Path(save).write_text(json.dumps(results, indent=2) + '\n')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('models', nargs='*', type=Path)
     parser.add_argument('--lanes', nargs='+', type=int, default=[1, 32, 256], help='matrix lanes')
     parser.add_argument('--valid', type=Path, help='held-out text to score the models on')
     parser.add_argument('--fast', action='store_true', help='fast bit-exact verify + baseline speed loop')
+    parser.add_argument('--rtl', action='store_true', help='fast bit-exact Verilator tick (+ optional XC7 synth) loop')
+    parser.add_argument('--vector', type=int, help='override vector lanes for --rtl')
+    parser.add_argument('--unroll', type=int, default=None, help='override K-unroll factor for --rtl')
+    parser.add_argument('--synth-k7', action='store_true', help='run Yosys XC7 synthesis in --rtl')
     parser.add_argument('--only', choices=['all', 'cpu', 'gpu'], default='all', help='subset for --fast')
-    parser.add_argument('--save', type=Path, help='save JSON speeds from --fast')
-    parser.add_argument('--compare', type=Path, help='compare --fast speeds against a saved JSON')
+    parser.add_argument('--save', type=Path, help='save JSON speeds from --fast/--rtl')
+    parser.add_argument('--compare', type=Path, help='compare --fast/--rtl against a saved JSON')
     parser.add_argument('--energy', action='store_true', help='measure NVML GPU + RAPL CPU Watts and Joules/step')
     parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
     parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy/--fast')
     parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
     args = parser.parse_args()
+    if args.rtl:
+        L_override = args.lanes[0] if len(args.lanes) == 1 else None
+        run_rtl_bench(args.models, lanes=L_override, vector=args.vector, unroll=args.unroll,
+                      synth_k7=args.synth_k7, save=args.save, compare=args.compare)
+        sys.exit(0)
     if args.fast:
         run_fast_bench(args.models, only=args.only, streams=args.streams, save=args.save, compare=args.compare)
         sys.exit(0)

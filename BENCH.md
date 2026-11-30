@@ -79,18 +79,21 @@ here matches [ref.py](ref.py) bit for bit.
 
 ## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
 
-- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with shared vector-lane multipliers and small-depth ROM/RAM bank packing).
+- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with `U`-way K-unrolled sign-magnitude/carry-in MAC banks, 2-bank power-of-two `mat_m` BRAM splitting, fused 2-stage store-engine matmul epilogues, hard matmul-drain RAM-bank conflict avoidance, shared vector-lane multipliers, and small-depth ROM/RAM bank packing).
 - **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
-- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. Against the tuned AVX-VNNI `cpu.c` and persistent CUDA `gpu.py` baselines, the current sequential `512 × 16` `compile.py` microarchitecture (using only ~3% of K7 BRAM read bandwidth and 2.5% of DSPs) **loses** to both 1-core CPU (`0.46–0.51×`) and 1-stream RTX 3090 (`0.36–0.49×`) at 150 MHz (and to 1,024-stream Tensor-Core GPU by ~190–285×). Beating these hardened single-stream baselines on K7 is the direct target for our next compiler pass (parallel matmuls, K-unrolling, fused epilogues, and per-layer BRAM banking).
+- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. At `512 × 64 × 8` (4,096 MACs/tick; 57–64% LUTs, 11–14% FFs, 71–76% `RAMB36E1`, 7% `DSP48E1`), projected 150 MHz throughput is **42.1k–49.0k steps/s** (`5.44–6.19×` faster than the original `512 × 16 × 1` sequential build), beating both the hardened 1-core AVX-VNNI CPU (`2.55–3.10×`) and 1-stream persistent CUDA RTX 3090 (`1.94–3.04×`)—and still beating both even at a conservative 100 MHz (`1.70–2.07×` CPU, `1.29–2.03×` 1-stream GPU). Even the lower-area `512 × 16 × 4` fallback (28–33% LUTs) beats both single-stream baselines at 150 MHz. Against the 1,024-stream Tensor-Core GPU, a single K7 still trails by `31–52×` on raw batched throughput.
 
-| Task | Model | Matrix × Vector | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
+| Task | Model | `L × V × U` | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| Language | `mingru7-units448-k7` | 512 × 8 | 20,655 | 7,262 B/s | 0.46× / 0.45× | 89,452 | 47,579 | 730 | 24 |
-| Language | `mingru7-units448-k7` | 512 × 16 | 18,951 | **7,915 B/s** | 0.50× / 0.49× | 75,124 | 35,644 | 740 (+48 R18) | 48 |
-| Chess | `chess-k7` | 512 × 8 | 17,744 | 8,454 moves/s | 0.49× / 0.34× | — | — | — | — |
-| Chess | `chess-k7` | 512 × 16 | 16,951 | **8,849 moves/s** | 0.51× / 0.36× | 67,786 | 30,590 | 644 (+36 R18) | 48 |
-| Driving | `driving-k7` | 512 × 8 | 21,258 | 7,056 fps | 0.43× / 0.41× | — | — | — | — |
-| Driving | `driving-k7` | 512 × 16 | 19,604 | **7,651 fps** | 0.46× / 0.44× | 68,082 | 32,468 | 698 (+23 R18) | 48 |
+| Language | `mingru7-units448-k7` | 512 × 16 × 1 | 18,951 | 7,915 B/s | 0.50× / 0.49× | 75,124 | 35,644 | 740 (+48 R18) | 48 |
+| Language | `mingru7-units448-k7` | 512 × 16 × 4 | 6,403 | 23,427 B/s | 1.48× / 1.45× | 98,538 | 47,907 | 716 | 32 |
+| Language | `mingru7-units448-k7` | **512 × 64 × 8** | **3,061** | **49,004 B/s** | **3.10× / 3.04×** | 190,005 | 83,047 | 700 (+58 R18) | 128 |
+| Chess | `chess-k7` | 512 × 16 × 1 | 16,951 | 8,849 moves/s | 0.51× / 0.36× | 67,786 | 30,590 | 644 (+36 R18) | 48 |
+| Chess | `chess-k7` | 512 × 16 × 4 | 5,561 | 26,974 moves/s | 1.57× / 1.08× | 84,381 | 43,280 | 691 (+24 R18) | 35 |
+| Chess | `chess-k7` | **512 × 64 × 8** | **3,116** | **48,139 moves/s** | **2.80× / 1.94×** | 175,595 | 68,226 | 683 | 135 |
+| Driving | `driving-k7` | 512 × 16 × 1 | 19,604 | 7,651 fps | 0.46× / 0.44× | 68,082 | 32,468 | 698 (+23 R18) | 48 |
+| Driving | `driving-k7` | 512 × 16 × 4 | 6,873 | 21,825 fps | 1.32× / 1.26× | 87,485 | 41,574 | 670 | 35 |
+| Driving | `driving-k7` | **512 × 64 × 8** | **3,566** | **42,064 fps** | **2.55× / 2.43×** | 170,125 | 68,118 | 669 (+13 R18) | 135 |
 
 ## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
 
@@ -131,4 +134,4 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Driving | `driving-gf180` | 169.5 W | 31,886 | 5.32 mJ | 188 | 303.9 W | 4,510,758 | 67.4 µJ | 14,842 |
 | Driving | `driving-k7` | 191.7 W | 17,992 | **10.66 mJ** | 94 | 325.0 W | 1,784,675 | **182.1 µJ** | 5,492 |
 
-*(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships—still ~4–10× worse than a ~15–20 W FPGA once `compile.py` unlocks K7 parallelism. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom mask-ROM silicon beyond an FPGA.)*
+*(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom mask-ROM silicon beyond an FPGA.)*

@@ -558,8 +558,9 @@ add y y0 bo
 out y
 '''
     vec_banked_data = rng.integers(-128, 128, (12, 6)).tolist()
-    for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((1, 1), True)]:
+    for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((16, 4, 2), False), ((16, 4, 4), False), ((1, 1), True)]:
         checks.append(pool.submit(outputs, vec_banked, vec_banked_data, 1, lns, tiny_flag))
+    checks.append(pool.submit(outputs, *random_model(rng), (16, 4, 4)))
     # Wide-weight (>3-bit) streaming input projection in --tiny mode
     vec_wide_in = '''permacast 0
 in x 5 -128 127
