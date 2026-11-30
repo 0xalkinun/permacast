@@ -320,11 +320,11 @@ def paragraph(text, indent=''):
 
 
 FAST_MODELS = [
-    ROOT / 'models/tiny-16k-v3.pc',
+    ROOT / 'models/tiny-16k-v4.pc',
     ROOT / 'models/mingru6-ecp5.pc',
     ROOT / 'models/mingru7-units448-k7.pc',
     ROOT / 'models/chess-k7.pc',
-    ROOT / 'models/driving-k7.pc',
+    ROOT / 'models/driving-k7-v2.pc',
 ]
 
 
@@ -447,10 +447,10 @@ def run_fast_bench(paths, only='all', streams=STREAMS, save=None, compare=None):
 
 
 RTL_MODELS = [
-    (ROOT / 'models/levels3-units404.pc', 256, 4, 1),
+    (ROOT / 'models/levels3-units404.pc', 256, 8, 2),
     (ROOT / 'models/mingru7-units448-k7.pc', 512, 64, 8),
     (ROOT / 'models/chess-k7.pc', 512, 64, 8),
-    (ROOT / 'models/driving-k7.pc', 512, 64, 8),
+    (ROOT / 'models/driving-k7-v2.pc', 512, 64, 8),
 ]
 
 
@@ -547,9 +547,10 @@ def run_rtl_bench(paths, lanes=None, vector=None, unroll=None, synth_k7=False, s
 
 
 TINY_RTL_MODELS = [
-    ROOT / 'models/tiny-16k-v3.pc',
+    ROOT / 'models/tiny-16k-v4.pc',
+    ROOT / 'models/tiny-16k-2x2.pc',
     ROOT / 'models/chess-tiny-16k.pc',
-    ROOT / 'models/driving-tiny-16k.pc',
+    ROOT / 'models/driving-tiny-16k-2x2.pc',
 ]
 
 

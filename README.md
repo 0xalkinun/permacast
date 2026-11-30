@@ -16,9 +16,9 @@ including the ones we lose.
 Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
 compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
 
-- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7 and **0.142 mm²** on 130 nm Tiny Tapeout silicon.
-- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search) and **0.070 mm²** on 130 nm Tiny Tapeout silicon.
-- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **50.8 cm MAE** (**17.6 cm** at 1 s) on unseen highway routes and **0.140 mm²** on 130 nm Tiny Tapeout silicon.
+- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7 and **0.104 mm²** (`2×2`) / **0.121 mm²** (`2.730 bpb`, `3×2`) on 130 nm Tiny Tapeout silicon.
+- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search) and **0.066 mm²** (`2×2 @ 49%`) on 130 nm Tiny Tapeout silicon.
+- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD) and **0.100 mm²** (`64.3 cm`, `2×2 @ 73%`) on 130 nm Tiny Tapeout silicon.
 
 See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, and 130 nm ASIC measurements.
 

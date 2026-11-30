@@ -56,8 +56,10 @@ canonical training data.
 
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | **2.732** | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18u, 2× logit scale, 25k KD |
+| Tiny Tapeout | `tiny-16k-v4` | `7d1f6354d7a4` | 15,957 | 45,875 | **2.730** | 3L 3-bit MinGRU (no shift states), 15u, 7m, 16r, 2-bit `E` + 1-bit `[-1, 0]` `Wy`, 25k KD (`0.121 mm²` + UART, `3×2`) |
+| Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | 2.732 | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18u, 2× logit scale, 25k KD (`0.140 mm²` + UART) |
 | Tiny Tapeout | `tiny-16k` | `f3d42701a650` | 16,024 | 34,893 | 2.861 | 1L 3-bit `[-4, 3]` GRU, 22u, bottleneck head, KD |
+| Tiny Tapeout | `tiny-16k-2x2` | `747582714aa6` | 15,492 | 40,258 | 2.897 | 2L 3-bit MinGRU (no shift), 12u, 11m, 16r, 1-bit `Wy`, 20k KD (`0.104 mm²` + UART, **`2×2 @ 76%`**) |
 | ECP5 | `mingru6-ecp5` | `42c760c221ef` | 1,582,064 | 507,445 | **0.971** | 6L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 108u, 152 FFN, 35k KD |
 | ECP5 | `mingru4-ecp5` | `9e74fc770add` | 1,565,082 | 423,283 | 0.986 | 4L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 146u, 30k KD |
 | ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | 1.097 | 1L 3-bit GRU, 404u (baseline) |
@@ -110,10 +112,15 @@ canonical training data.
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Path MAE | 1s / 3s MAE | RMSE | Notes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | *Baseline* | *Zero-steer (`y = 0`)* | — | 0 | 0 | 90.6 cm | 33.7 / 193.9 cm | 158.3 cm | Drive straight baseline |
-| Tiny Tapeout | `driving-tiny-16k` | `bb1377c588c4` | 15,330 | 7,959 | **70.0 cm** | 21.8 / 159.1 cm | 136.4 cm | 1L 2-bit I/O + 3-bit Vision MinGRU, 11u |
-| ECP5 | `driving-ecp5` | `890fac4b2cda` | 1,489,552 | 379,524 | **56.5 cm** | 19.0 / 125.5 cm | 110.5 cm | 4L 3-bit Vision MinGRU+GLU, 128u, 176 FFN, KD |
-| GF180 | `driving-gf180` | `974e810ba5e6` | 4,085,500 | 740,702 | **55.0 cm** | 17.9 / 124.0 cm | 106.6 cm | 5L 3-bit Vision MinGRU+GLU, 204u, 256 FFN, KD |
-| K7 | `driving-k7` | `cd4f9fe0a98e` | 23,154,026 | 2,164,424 | **50.8 cm** | **17.6 / 111.7 cm** | **103.2 cm** | 7L 3-bit Vision MinGRU+GLU, 448u, 480 FFN |
+| Tiny Tapeout | `driving-tiny-16k-v2` | `39b53e60f7b9` | 13,398 | 5,082 | **62.6 cm** | 21.7 / 139.1 cm | 122.7 cm | 1L 2-bit zero-mean `W0` + 3-bit Vision MinGRU+GLU, 10u, 20 FFN, post-shift biases (`0.119 mm²` + UART) |
+| Tiny Tapeout | `driving-tiny-16k-2x2` | `cc4c930f0ece` | 11,286 | 3,906 | 64.3 cm | **20.7** / 143.8 cm | 124.3 cm | 1L 2-bit zero-mean `W0` + 3-bit MinGRU+GLU (no shift), 9u, 12 FFN (`0.100 mm²` + UART, **`2×2 @ 73%`**) |
+| Tiny Tapeout | `driving-tiny-16k` | `bb1377c588c4` | 15,330 | 7,959 | 70.0 cm | 21.8 / 159.1 cm | 136.4 cm | 1L 2-bit I/O + 3-bit Vision MinGRU, 11u (v1) |
+| ECP5 | `driving-ecp5-v2` | `a406667a0be4` | 1,488,468 | 379,542 | **49.1 cm** | 17.0 / 111.8 cm | 104.1 cm | 4L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 128u, 176 FFN (standalone, zero KD) |
+| ECP5 | `driving-ecp5` | `890fac4b2cda` | 1,489,552 | 379,524 | 56.5 cm | 19.0 / 125.5 cm | 110.5 cm | 4L 3-bit Vision MinGRU+GLU, 128u, 176 FFN, KD (v1) |
+| GF180 | `driving-gf180-v4` | `dfbebc8acd4f` | 4,117,962 | 669,714 | **49.8 cm** | **16.1** / 112.7 cm | 106.7 cm | 4L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 240u, 256 FFN (standalone, zero KD) |
+| GF180 | `driving-gf180` | `974e810ba5e6` | 4,085,500 | 740,702 | 55.0 cm | 17.9 / 124.0 cm | 106.6 cm | 5L 3-bit Vision MinGRU+GLU, 204u, 256 FFN, KD (v1) |
+| K7 | `driving-k7-v2` | `9304dd560c7f` | 23,152,196 | 2,168,456 | **46.6 cm** | **14.8 / 105.7 cm** | **102.6 cm** | 7L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 448u, 480 FFN (standalone, zero KD) |
+| K7 | `driving-k7` | `cd4f9fe0a98e` | 23,154,026 | 2,164,424 | 50.8 cm | 17.6 / 111.7 cm | 103.2 cm | 7L 3-bit Vision MinGRU+GLU, 448u, 480 FFN (v1) |
 
 ---
 
@@ -129,7 +136,8 @@ Compile the pinned canonical model **`levels3-units404`** (SHA-256
 
 | Entry | `L × V × U` | Ticks/step | Clock, MHz | Steps/s | Logic cells | BRAMs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `compile.py` (K-unroll `U=2`) | 256 × 4 × 2 | **1,709** | 69.4 | **40,595** | 48,532 | 155 |
+| `compile.py` (`V=8, U=2`, GF(2) RNG) | 256 × 8 × 2 | **1,396** | 61.6 | **44,153** | 51,869 | 163 |
+| `compile.py` (K-unroll `U=2`) | 256 × 4 × 2 | 1,709 | 69.4 | 40,595 | 48,532 | 155 |
 | `compile.py` (K-unroll `U=4`) | 128 × 8 × 4 | 1,396 | 52.3 | 37,463 | 41,406 | 163 |
 | `compile.py` (shared vec mul) | 256 × 4 × 1 | 2,721 | 77.1 | 28,327 | 52,727 | 133 |
 | `compile.py` (`70751cb`) | 256 × 4 × 1 | 2,721 | 72.1 | 26,495 | 52,625 | 133 |

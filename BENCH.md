@@ -29,6 +29,8 @@ here matches [ref.py](ref.py) bit for bit.
 | levels3-units600-steps40k | 6f03816c5051 | 2,999,744 | 166,225 | 0.989 | 131,613 | 65,620 | 6,565,195 |
 | levels3-units720-steps40k | 48079bf05481 | 4,091,264 | 196,345 | 0.952 | 97,760 | 66,265 | 5,704,604 |
 | tiny-16k-v3 | e255d2b8224d | 16,154 | 42,101 | 2.732 | 1,158,463 | 187,061 | 8,942,503 |
+| tiny-16k-v4 | 7d1f6354d7a4 | 15,957 | 45,875 | 2.730 | 996,427 | 145,722 | 8,406,328 |
+| tiny-16k-2x2 | 747582714aa6 | 15,492 | 40,258 | 2.897 | 1,161,834 | 182,757 | 9,005,380 |
 | mingru6-ecp5 | 42c760c221ef | 1,582,064 | 507,445 | 0.971 | 147,770 | 27,112 | 3,922,173 |
 | mingru6-gf180 | 779c52fa51c1 | 4,129,096 | 854,613 | 0.865 | 75,277 | 24,932 | 3,080,256 |
 | mingru6-units504-k7 | 276ecc9b4877 | 23,948,224 | 2,125,097 | 0.786 | 15,977 | 17,988 | 1,661,971 |
@@ -48,9 +50,14 @@ here matches [ref.py](ref.py) bit for bit.
 | Model | SHA-256 | ROM, bits | RAM, bits | Path MAE (1s / 3s) | CPU frames/s | GPU 1-stream | GPU 1,024 streams |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | driving-tiny-16k | bb1377c588c4 | 15,330 | 7,959 | 70.0 cm (21.8 / 159.1) | 3,832,313 | 273,722 | 27,655,307 |
+| driving-tiny-16k-2x2 | cc4c930f0ece | 11,286 | 3,906 | 64.3 cm (20.7 / 143.8) | 3,927,247 | 233,080 | 25,867,591 |
+| driving-tiny-16k-v2 | 39b53e60f7b9 | 13,398 | 5,082 | 62.6 cm (21.7 / 139.1) | 3,466,390 | 226,235 | 26,206,587 |
 | driving-ecp5 | 890fac4b2cda | 1,489,552 | 379,524 | 56.5 cm (19.0 / 125.5) | 192,358 | 40,352 | 7,847,765 |
+| driving-ecp5-v2 | a406667a0be4 | 1,488,468 | 379,542 | 49.1 cm (17.0 / 111.8) | 171,589 | 40,586 | 7,838,491 |
 | driving-gf180 | 974e810ba5e6 | 4,085,500 | 740,702 | 55.0 cm (17.9 / 124.0) | 76,081 | 29,855 | 4,346,370 |
-| driving-k7 | cd4f9fe0a98e | 23,154,026 | 2,164,424 | **50.8 cm (17.6 / 111.7)** | 16,514 | 17,324 | 1,720,943 |
+| driving-gf180-v4 | dfbebc8acd4f | 4,117,962 | 669,714 | 49.8 cm (16.1 / 112.7) | 72,930 | 35,410 | 5,423,882 |
+| driving-k7 | cd4f9fe0a98e | 23,154,026 | 2,164,424 | 50.8 cm (17.6 / 111.7) | 16,514 | 17,324 | 1,720,943 |
+| driving-k7-v2 | 9304dd560c7f | 23,152,196 | 2,168,456 | **46.6 cm (14.8 / 105.7)** | 16,090 | 17,182 | 1,732,698 |
 
 ## Lattice ECP5-85F Chips (Yosys + `nextpnr-ecp5`)
 
@@ -69,24 +76,28 @@ here matches [ref.py](ref.py) bit for bit.
 | levels3-units404 | 1 | 1 | 483,125 | 59.9 | 124 | 1,786 | 876 | 96 | 1 |
 | levels3-units404 | 32 | 4 | 15,845 | 83.2 | 5,253 | 8,209 | 3,666 | 112 | 4 |
 | levels3-units404 | 256 | 4 | 2,714 | 73.6 | 27,127 | 52,750 | 13,173 | 133 | 4 |
-| levels3-units404 (`U=2`) | 256 | 4 | **1,709** | 69.4 | **40,595** | 48,532 | 17,909 | 155 | 5 |
+| levels3-units404 (`U=2`) | 256 | 4 | 1,709 | 69.4 | 40,595 | 48,532 | 17,909 | 155 | 5 |
 | levels3-units404 (`U=4`) | 128 | 8 | 1,396 | 52.3 | 37,463 | 41,406 | 13,923 | 163 | 11 |
+| levels3-units404 (`U=2`) | 256 | 8 | **1,396** | 61.6 | **44,153** | 51,869 | 20,064 | 163 | 9 |
 | levels3-units600-steps40k | 32 | 4 | 30,526 | 69.2 | 2,268 | 9,449 | 3,792 | 188 | 4 |
 | levels3-units600-steps40k | 256 | 4 | 5,078 | does not fit | | | | | |
 | mingru6-ecp5 | 256 | 4 | 5,838 | 51.6 | 8,833 | 57,286 | 15,591 | 198 | 12 |
-| mingru6-ecp5 (`U=2`) | 128 | 4 | **4,653** | 59.2 | **12,722** | 34,146 | 9,869 | 133 | 8 |
-| chess-ecp5 | 256 | 4 | 5,221 | 66.5 | **12,738** | 51,952 | 13,163 | 142 | 12 |
+| mingru6-ecp5 (`U=2`) | 128 | 4 | 4,653 | 59.2 | 12,722 | 34,146 | 9,869 | 133 | 8 |
+| mingru6-ecp5 (`U=4`) | 128 | 8 | **2,591** | 41.8 | **16,126** | 55,231 | 12,987 | 163 | 16 |
+| chess-ecp5 | 256 | 4 | 5,221 | 66.5 | 12,738 | 51,952 | 13,163 | 142 | 12 |
 | chess-ecp5 (`U=2`) | 128 | 4 | 4,944 | 59.5 | 12,035 | 31,403 | 8,838 | 142 | 9 |
-| driving-ecp5 | 256 | 4 | 5,579 | 64.6 | 11,581 | 54,871 | 13,263 | 117 | 12 |
-| driving-ecp5 (`U=2`) | 128 | 4 | **4,133** | 63.3 | **15,316** | 32,105 | 9,356 | 120 | 9 |
+| chess-ecp5 (`U=2`) | 128 | 8 | **4,133** | 61.1 | **14,782** | 34,000 | 9,643 | 146 | 17 |
+| driving-ecp5-v2 | 256 | 4 | 5,460 | 57.5 | 10,537 | 54,844 | 12,287 | 119 | 8 |
+| driving-ecp5-v2 (`U=2`) | 128 | 4 | 4,133 | 58.0 | 14,026 | 33,036 | 9,563 | 120 | 9 |
+| driving-ecp5-v2 (`U=4`) | 128 | 8 | **2,477** | 51.0 | **20,576** | 54,078 | 12,744 | 146 | 19 |
 
-*(Note: Real `nextpnr-ecp5` P&R at `U=2` pushes `levels3-units404` to **40,595 steps/s** (+43% over the prior 28,327 record, with fewer LUTs), `mingru6-ecp5` (`128 × 4 × 2`) to **12,722 B/s** (+44% faster with 40% fewer LUTs and 33% fewer BRAMs), and `driving-ecp5` (`128 × 4 × 2`) to **15,316 fps** (766× real-time, +32% faster with 41% fewer LUTs). Notice `levels3-units404` `128 × 8 × 4` has fewer ticks (1,396 vs. 1,709) but lower routed Fmax (52.3 vs. 69.4 MHz, `LTP` 19 vs. 15), illustrating why `bench.py --rtl` gates on logic depth.)*
+*(Note: Real `nextpnr-ecp5` P&R with `V=8` + O(1)-depth GF(2) `xorshift32` and K-unrolling pushes `levels3-units404` (`256 × 8 × 2`) to **44,153 steps/s** (+70% over the original 25,890 Track 2 baseline), `mingru6-ecp5` (`128 × 8 × 4`) to **16,126 B/s** (+83% over `256 × 4 × 1`), `chess-ecp5` (`128 × 8 × 2`) to **14,782 moves/s** (+16% with 35% fewer LUTs), and `driving-ecp5-v2` (`128 × 8 × 4`) to **20,576 fps** (1,029× real-time on a $15 ECP5-85F!).)*
 
 ## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
 
-- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with `U`-way K-unrolled sign-magnitude/carry-in MAC banks, 2-bank power-of-two `mat_m` BRAM splitting, fused 2-stage store-engine matmul epilogues, hard matmul-drain RAM-bank conflict avoidance, shared vector-lane multipliers, and small-depth ROM/RAM bank packing).
+- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with `U`-way K-unrolled sign-magnitude/carry-in MAC banks, 2-bank power-of-two `mat_m` BRAM splitting, fused 2-stage store-engine matmul epilogues, hard matmul-drain RAM-bank conflict avoidance, shared vector-lane multipliers, GF(2) O(1)-depth `xorshift32` for `V ≥ 8`, and small-depth ROM/RAM bank packing).
 - **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
-- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. At `512 × 64 × 8` (4,096 MACs/tick; 57–64% LUTs, 11–14% FFs, 71–76% `RAMB36E1`, 7% `DSP48E1`), projected 150 MHz throughput is **42.1k–49.0k steps/s** (`5.44–6.19×` faster than the original `512 × 16 × 1` sequential build), beating both the hardened 1-core AVX-VNNI CPU (`2.55–3.10×`) and 1-stream persistent CUDA RTX 3090 (`1.94–3.04×`)—and still beating both even at a conservative 100 MHz (`1.70–2.07×` CPU, `1.29–2.03×` 1-stream GPU). Even the lower-area `512 × 16 × 4` fallback (28–33% LUTs) beats both single-stream baselines at 150 MHz. Against the 1,024-stream Tensor-Core GPU, a single K7 still trails by `31–52×` on raw batched throughput.
+- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. At `512 × 64 × 8` (4,096 MACs/tick; 55–60% LUTs, 11–13% FFs, 71–76% `RAMB36E1`, 7% `DSP48E1`), projected 150 MHz throughput is **42.1k–49.0k steps/s** (`5.44–6.19×` faster than the original `512 × 16 × 1` sequential build), beating both the hardened 1-core AVX-VNNI CPU (`2.62–3.10×`) and 1-stream persistent CUDA RTX 3090 (`1.96–3.04×`)—and still beating both even at a conservative 100 MHz (`1.75–2.07×` CPU, `1.30–2.03×` 1-stream GPU). Even the lower-area `512 × 16 × 4` fallback (28–33% LUTs) beats both single-stream baselines at 150 MHz. Against the 1,024-stream Tensor-Core GPU, a single K7 still trails by `31–52×` on raw batched throughput.
 
 | Task | Model | `L × V × U` | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` | `LTP` |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -98,22 +109,26 @@ here matches [ref.py](ref.py) bit for bit.
 | Chess | `chess-k7` | **512 × 64 × 8** | **3,082** | **48,670 moves/s** | **2.83× / 1.96×** | 165,039 | 64,676 | 700 | 135 | **18** |
 | Driving | `driving-k7` | 512 × 16 × 1 | 19,604 | 7,651 fps | 0.46× / 0.44× | 68,082 | 32,468 | 698 (+23 R18) | 48 | — |
 | Driving | `driving-k7` | 512 × 16 × 4 | 6,873 | 21,825 fps | 1.32× / 1.26× | 87,485 | 41,574 | 670 | 35 | — |
-| Driving | `driving-k7` | **512 × 64 × 8** | **3,561** | **42,123 fps** | **2.55× / 2.43×** | 169,156 | 68,345 | 657 (+13 R18) | 135 | **17** |
+| Driving | `driving-k7-v2` | **512 × 64 × 8** | **3,561** | **42,123 fps** | **2.62× / 2.45×** | 171,918 | 70,485 | 657 (+13 R18) | 135 | **21** |
 
 ## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
 
-- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs including streaming input + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax) and [boards/tt-ihp.v](boards/tt-ihp.v) (`tt_um_permacast`).
-- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm², `3 × 2` provides ~204,000 µm², and `4 × 2` (8-tile) provides ~272,000 µm² core area.
+- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs including streaming input + in-place matmul RAM reuse + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax) and [boards/tt-ihp.v](boards/tt-ihp.v) (`tt_um_permacast`, with tightened counter widths in [chip.v](chip.v)).
+- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm², `3 × 2` provides ~204,000 µm², and `4 × 2` (8-tile) provides ~272,000 µm² core area. All three first-class tasks now have verified models that fit inside a `2 × 2` slot with full UART (`48.5%–76.3%` post-synthesis density), alongside higher-accuracy `3 × 2` champions (`58.6%–59.5%`).
 
 | Task | Build | Ticks/step | Flip-flops | Sequential area, µm² | Total area, µm² | Est. TT IHP slot |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Language | `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 792,008 | >24 tiles (does not fit) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,365 | 1,337 | 65,498 | **128,171** | **`3 × 2`** (~63% density) / `4 × 2` (~47%) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 4,365 | 1,509 | 73,924 | **142,227** | **`3 × 2`** (~70% density) / `4 × 2` (~52%) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,433 | 428 | 20,967 | **61,922** | **`2 × 2`** (~46% density) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 6,433 | 534 | 26,160 | **70,890** | **`2 × 2`** (~52% density) |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,378 | 967 | 47,372 | **122,363** | **`3 × 2`** (~60% density) / `4 × 2` (~45%) |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,378 | 1,163 | 56,974 | **139,315** | **`3 × 2`** (~68% density) / `4 × 2` (~51%) |
+| Language | `tiny-16k-v4` (`--tiny 1 × 1`, core) | 5,962 | 1,047 | 51,291 | **109,644** | **`3 × 2`** (~54% density) |
+| Language | `tiny-16k-v4` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 5,962 | 1,195 | 58,542 | **121,380** | **`3 × 2`** (~60% density) |
+| Language | `tiny-16k-2x2` (`--tiny 1 × 1`, core) | 5,119 | 819 | 40,122 | **92,103** | **`2 × 2`** (~68% density) |
+| Language | `tiny-16k-2x2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 5,119 | 967 | 47,372 | **103,807** | **`2 × 2`** (~76% density) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,434 | 387 | 18,959 | **59,458** | **`2 × 2`** (~44% density) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 6,434 | 469 | 22,976 | **65,984** | **`2 × 2`** (~49% density) |
+| Driving | `driving-tiny-16k-v2` (`--tiny 1 × 1`, core) | 1,482 | 872 | 42,718 | **105,061** | **`3 × 2`** (~52% density) |
+| Driving | `driving-tiny-16k-v2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,482 | 1,046 | 51,242 | **119,497** | **`3 × 2`** (~59% density) |
+| Driving | `driving-tiny-16k-2x2` (`--tiny 1 × 1`, core) | 1,150 | 650 | 31,843 | **85,449** | **`2 × 2`** (~63% density) |
+| Driving | `driving-tiny-16k-2x2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,150 | 824 | 40,367 | **99,612** | **`2 × 2`** (~73% density) |
 
 ## Energy Baselines (Watts & Joules/step)
 
@@ -125,6 +140,7 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 
 | Task | Model | GPU 1-stream W | GPU 1-stream s/s | GPU 1-stream J/step | GPU 1-stream s/J | GPU 1,024 W | GPU 1,024 s/s | GPU 1,024 J/step | GPU 1,024 s/J |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Language | `tiny-16k-v4` | 152.8 W | 149,408 | 1.02 mJ | 978 | 185.7 W | 8,378,051 | 22.2 µJ | 45,119 |
 | Language | `tiny-16k-v3` | 151.1 W | 185,352 | 815.0 µJ | 1,227 | 186.7 W | 8,966,390 | 20.8 µJ | 48,022 |
 | Language | `levels3-units404` | 173.5 W | 83,965 | 2.07 mJ | 484 | 238.0 W | 7,122,930 | 33.4 µJ | 29,933 |
 | Language | `mingru6-ecp5` | 165.5 W | 26,852 | 6.17 mJ | 162 | 241.8 W | 3,889,645 | 62.2 µJ | 16,088 |
@@ -134,9 +150,10 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Chess | `chess-ecp5` | 177.8 W | 53,144 | 3.35 mJ | 299 | 320.7 W | 8,293,641 | 38.7 µJ | 25,865 |
 | Chess | `chess-gf180` | 175.2 W | 40,452 | 4.33 mJ | 231 | 349.9 W | 6,657,541 | 52.5 µJ | 19,030 |
 | Chess | `chess-k7` | 202.8 W | 26,133 | **7.76 mJ** | 129 | 365.0 W | 2,593,153 | **140.8 µJ** | 7,104 |
-| Driving | `driving-tiny-16k` | 154.6 W | 289,105 | 534.6 µJ | 1,870 | 177.6 W | 27,502,096 | 6.5 µJ | 154,865 |
-| Driving | `driving-ecp5` | 166.1 W | 41,891 | 3.97 mJ | 252 | 268.0 W | 7,870,799 | 34.1 µJ | 29,366 |
-| Driving | `driving-gf180` | 169.5 W | 31,886 | 5.32 mJ | 188 | 303.9 W | 4,510,758 | 67.4 µJ | 14,842 |
-| Driving | `driving-k7` | 191.7 W | 17,992 | **10.66 mJ** | 94 | 325.0 W | 1,784,675 | **182.1 µJ** | 5,492 |
+| Driving | `driving-tiny-16k-2x2` | 153.3 W | 277,342 | 552.9 µJ | 1,809 | 178.0 W | 26,630,322 | 6.7 µJ | 149,640 |
+| Driving | `driving-tiny-16k-v2` | 153.3 W | 251,695 | 609.1 µJ | 1,642 | 178.7 W | 26,387,829 | 6.8 µJ | 147,677 |
+| Driving | `driving-ecp5-v2` | 164.7 W | 42,088 | 3.91 mJ | 256 | 272.7 W | 7,885,936 | 34.6 µJ | 28,922 |
+| Driving | `driving-gf180-v4` | 175.5 W | 37,618 | 4.67 mJ | 214 | 321.0 W | 5,582,851 | 57.5 µJ | 17,392 |
+| Driving | `driving-k7-v2` | 193.7 W | 18,196 | **10.64 mJ** | 94 | 334.4 W | 1,785,204 | **187.3 µJ** | 5,339 |
 
 *(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom mask-ROM silicon beyond an FPGA.)*
