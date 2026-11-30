@@ -2,7 +2,9 @@
 
 python compile.py model.pc out [matrix lanes [vector lanes]] [--tiny]
 
-The circuit packs all constant matrices for matmul into one read-only memory
+The circuit packs all constant matrices for matmul into one read-only memory,
+packs small-depth constant vectors and (in FPGA mode) small-depth RAM slots that
+are never read in the same operation into shared banks so they infer block RAM,
 and shares vector memories across vectors whose lifetimes do not overlap, each
 as wide as the bounds of its values require. It runs the operations of the model
 in order. A vector that only elementwise operations make and read has no memory
@@ -12,8 +14,9 @@ results as many ticks later.
 
 With --tiny (ASIC / Tiny Tapeout mode), constants are emitted directly as
 combinational logic ROMs inside permacast.v (no .hex files), and at 1x1 lanes
-any output matmul + sampling + argmax tail is streamed one element at a time
-into a running argmax so large output vectors are never materialized in RAM.
+both a qualifying vector-input matmul (accumulated on the fly as input elements
+arrive) and any output matmul + sampling + argmax tail are streamed so large
+input and output vectors are never materialized in flip-flops.
 
 Its lanes work side by side, in two kinds, each a power of two. Matrix lanes
 only multiply and add: each sums a row of a matrix product, a weight a tick,
@@ -160,11 +163,35 @@ def find_stream_argmax(m, size):
     return None
 
 
+def find_stream_input(m, size, stream):
+    """Detect a vector-input matmul y0 = W0 @ x where x has no other readers,
+    so --tiny 1x1 can accumulate y0 on the fly as input elements arrive without
+    materializing the length-N input vector in flip-flops."""
+    x = m.input
+    if not m.shape[x] or x == m.output or x in m.next.values():
+        return None
+    readers = [(y, op, args) for y, op, args in m.code if x in args]
+    if len(readers) != 1:
+        return None
+    y, op, args = readers[0]
+    if op != 'matmul' or args[1] != x:
+        return None
+    w = args[0]
+    if stream and y in stream['nodes']:
+        return None
+    if sum(1 for _, _, uargs in m.code if w in uargs) != 1:
+        return None
+    R, N = size[y], size[x]
+    if R > 32 or R > N:
+        return None
+    return {'y': y, 'w': w, 'R': R, 'N': N}
+
+
 def compile(m, matrix=1, vector=None, tiny=False):
     """The files of the circuit for a model, with its matrix and vector lanes:
     permacast.v and a .hex file per constant (mat.hex for all matmul matrices).
     With tiny=True, constants become combinational logic ROMs inside permacast.v
-    and 1x1 models fuse any qualifying matmul->argmax tail to avoid large RAMs."""
+    and 1x1 models fuse qualifying input/output matmuls to avoid large RAMs."""
     L, V = matrix, vector or vector_lanes(matrix)
     lv = V.bit_length() - 1
     assert L == 1 << L.bit_length() - 1 and V == 1 << lv, 'lanes must be powers of two'
@@ -173,7 +200,10 @@ def compile(m, matrix=1, vector=None, tiny=False):
     vec_in = bool(m.shape[m.input])
     size = {n: prod(s) for n, s in m.shape.items()}
     stream = find_stream_argmax(m, size) if (tiny and L == 1 and V == 1) else None
-    code = [(y, op, args) for y, op, args in m.code if not (stream and y in stream['nodes'])]
+    sin = find_stream_input(m, size, stream) if (tiny and L == 1 and V == 1 and vec_in) else None
+    in_vec = sin['y'] if sin else (m.input if vec_in else None)
+    code = [(y, op, args) for y, op, args in m.code
+            if not (stream and y in stream['nodes']) and not (sin and y == sin['y'])]
     active_rand = {y: v for y, v in m.rand.items() if not (stream and stream['rand'] and y == stream['rand'][0])}
 
     def words(n, per=V):
@@ -210,7 +240,7 @@ def compile(m, matrix=1, vector=None, tiny=False):
         for n in names + [y]:
             if n not in inline:
                 use(n, 'vector')
-    for n in [*m.state, *m.next.values(), *active_rand, m.output, *([m.input] if vec_in else [])]:
+    for n in [*m.state, *m.next.values(), *active_rand, m.output, *([in_vec] if in_vec else [])]:
         use(n, 'vector')
 
     def contents(n):
@@ -241,8 +271,8 @@ def compile(m, matrix=1, vector=None, tiny=False):
     mat_hex = 'mat.hex' if 'mat' not in const or layout['mat'] == 'matmul' else '0_mat.hex'
 
     # Pack non-constant vectors whose lifetimes do not overlap into shared RAM
-    # slots, and alias a state's next value onto the state when it is safe to
-    # update in place and skip the copy.
+    # slots, alias a state's next value onto the state when safe to update in
+    # place, and schedule remaining next copies right after each state's last read.
     sources = {}
     for y, op, args in code:
         if stream and y == stream['choice']:
@@ -250,32 +280,48 @@ def compile(m, matrix=1, vector=None, tiny=False):
             continue
         direct = {a for a in args if isinstance(a, str) and (vec_in or a != m.input)}
         sources[y] = set().union(*(sources[a] if a in inline else {a} for a in direct)) if op in ELEMENTWISE else direct
-    step_ops = [('rand', y, set()) for y in active_rand]
-    step_ops += [('stream_argmax' if (stream and y == stream['choice']) else op, y, sources[y])
+    code_by_y = {y: (op, args) for y, op, args in code}
+    base_ops = [('rand', y, set()) for y in active_rand]
+    base_ops += [('stream_argmax' if (stream and y == stream['choice']) else op, y, sources[y])
                  for y, op, _ in code if y not in inline]
-    step_ops.append(('out', None, {m.output}))
-    step_ops += [('next', h, {a}) for h, a in m.next.items()]
-    born = {y: i for i, (op, y, _) in enumerate(step_ops) if y is not None and op != 'next'}
-    uses = {n: [i for i, (_, _, r) in enumerate(step_ops) if n in r] for n in layout}
-    op_kind = {y: op for op, y, _ in step_ops if y is not None and op != 'next'}
+    base_ops.append(('out', None, {m.output}))
+    born = {y: i for i, (op, y, _) in enumerate(base_ops) if y is not None}
+    uses = {n: [i for i, (_, _, r) in enumerate(base_ops) if n in r] for n in layout}
+    op_kind = {y: op for op, y, _ in base_ops if y is not None}
+    next_srcs = set(m.next.values())
 
     # States updated in place: h is never read after a is computed, and if a
     # reads h it does so one aligned word at a time.
     in_place, claimed = {}, set()
     for h, a in m.next.items():
-        if a in m.state or a in m.const or a == m.input or a in claimed:
+        if a in m.state or a in m.const or a == in_vec or a in claimed or h in next_srcs:
             continue
         k = born[a]
         if any(u > k for u in uses[h]):
             continue
-        if h in step_ops[k][2] and op_kind[a] not in (*ELEMENTWISE, 'take'):
+        if h in base_ops[k][2] and op_kind[a] not in (*ELEMENTWISE, 'take'):
             continue
         in_place[h] = a
         claimed.add(a)
 
-    # Recompute step uses with eliminated next ops dropped, then build exact
-    # live intervals [start, end] for each RAM vector.
-    active = [(op, y, r) for op, y, r in step_ops if not (op == 'next' and y in in_place)]
+    # Insert remaining next copies right after both h and a finish their last
+    # non-next read (keeping any state read by another next at the tail). This
+    # keeps h reusable while a is still needed and frees a immediately after.
+    insert_after, tail_nexts = {}, []
+    for h, a in m.next.items():
+        if h in in_place:
+            continue
+        if tiny or h in next_srcs:
+            tail_nexts.append(('next', h, {a}))
+        else:
+            pos = max([born.get(a, -1)] + uses[h] + uses[a])
+            insert_after.setdefault(pos, []).append(('next', h, {a}))
+    active = list(insert_after.get(-1, []))
+    for i, item in enumerate(base_ops):
+        active.append(item)
+        active.extend(insert_after.get(i, []))
+    active.extend(tail_nexts)
+
     P = len(active)
     born = {y: i for i, (op, y, _) in enumerate(active) if y is not None and op != 'next'}
     uses = {n: [i for i, (_, _, r) in enumerate(active) if n in r] for n in layout}
@@ -286,9 +332,9 @@ def compile(m, matrix=1, vector=None, tiny=False):
         if h in next_at:
             segs.append((next_at[h], P, False, False))
         intervals[h] = segs
-    if vec_in:
-        intervals[m.input] = [(-1, max(uses[m.input], default=-1), False, False)]
-    for n in [n for n, how in layout.items() if how == 'vector' and n not in m.const and n not in m.state and n != m.input]:
+    if in_vec:
+        intervals[in_vec] = [(-1, max(uses[in_vec], default=-1), False, False)]
+    for n in [n for n, how in layout.items() if how == 'vector' and n not in m.const and n not in m.state and n != in_vec]:
         end = P if n in claimed else max(uses[n], default=born[n])
         intervals[n] = [(born[n], end, op_kind[n] == 'matmul', op_kind[n] in (*ELEMENTWISE, 'take'))]
 
@@ -330,8 +376,81 @@ def compile(m, matrix=1, vector=None, tiny=False):
                 best, best_cost = s, cost
         assign(n, best or n)
 
-    sid = {s: i + 1 for i, s in enumerate(slots)}
-    S_BITS = index(len(slots) + 1)
+    def pack_banks(items, item_w, item_d, read_sets, avoid=None):
+        """Color items that are never read in the same op into depth-concatenated banks."""
+        conf = {x: set() for x in items}
+        for rs in read_sets:
+            for x in rs:
+                conf[x] |= rs - {x}
+        avoid = avoid or {}
+        banks, bank_w, bank_d, color = [], [], [], {}
+        for x in sorted(items, key=lambda x: (item_w[x], len(conf[x]), item_d[x]), reverse=True):
+            used = {color[o] for o in conf[x] if o in color}
+            cands = [b for b in range(len(banks)) if b not in used]
+            if cands:
+                b = min(cands, key=lambda b: (bank_d[b] + item_d[x] > 512,
+                                              sum(1 for o in avoid.get(x, ()) if color.get(o) == b),
+                                              abs(bank_w[b] - item_w[x]),
+                                              bank_d[b]))
+                banks[b].append(x)
+                bank_w[b] = max(bank_w[b], item_w[x])
+                bank_d[b] += item_d[x]
+            else:
+                b = len(banks)
+                banks.append([x])
+                bank_w.append(item_w[x])
+                bank_d.append(item_d[x])
+            color[x] = b
+        return banks
+
+    # Pack small-depth (<= 64 words) constant vectors never read in the same op
+    # into shared ROM banks, and (in FPGA mode) pack small-depth RAM slots into
+    # shared RAM banks so they infer BRAMs instead of LUTRAM/FFs without adding
+    # address adders or 512-word BRAM spills to already-large memories.
+    cvecs = [n for n, how in layout.items() if how == 'vector' and n in m.const]
+    small_c = [n for n in cvecs if tiny or depth[n] <= 64]
+    big_c = [n for n in cvecs if n not in small_c]
+    small_c_set = set(small_c)
+    cbanks = (pack_banks(small_c, width, depth, [r & small_c_set for _, _, r in active]) if small_c else []) + [[n] for n in big_c]
+    c_bank, c_off, cb_width, cb_depth = {}, {}, {}, {}
+    for b, members in enumerate(cbanks):
+        off = 0
+        for n in members:
+            c_bank[n], c_off[n] = b, off
+            off += depth[n]
+        cb_width[b] = max(width[n] for n in members)
+        cb_depth[b] = off
+
+    if tiny:
+        rbanks = [[s] for s in slots]
+    else:
+        # Soft-avoid placing a matmul destination and the next op's destination
+        # in the same RAM bank so the store engine drains without stalling.
+        mat_avoid = {s: set() for s in slots}
+        for idx, (kind, y, _) in enumerate(active):
+            if kind == 'matmul' and y in slot and idx + 1 < len(active):
+                ny = active[idx + 1][1]
+                if ny in slot and slot[ny] != slot[y]:
+                    mat_avoid[slot[y]].add(slot[ny])
+                    mat_avoid[slot[ny]].add(slot[y])
+        small_s = [s for s in slots if s_depth[s] <= 64]
+        big_s = [s for s in slots if s_depth[s] > 64]
+        small_s_set = set(small_s)
+        rbanks = (pack_banks(small_s, s_width, s_depth,
+                             [{slot[n] for n in r if n in slot and slot[n] in small_s_set} for _, _, r in active],
+                             avoid=mat_avoid) if small_s else []) + [[s] for s in big_s]
+    s_bank, s_off, rb_width, rb_depth = {}, {}, {}, {}
+    for b, members in enumerate(rbanks):
+        off = 0
+        for s in members:
+            s_bank[s], s_off[s] = b, off
+            off += s_depth[s]
+        rb_width[b] = max(s_width[s] for s in members)
+        rb_depth[b] = off
+
+    bid = {b: b + 1 for b in range(len(rbanks))}
+    S_BITS = index(len(rbanks) + 1)
+    has_multi_rbank = any(len(members) > 1 for members in rbanks)
 
     W = max(width[n] for n in layout)  # the widest value in memory
     A = max([width[y] for y, op, _ in m.code if op == 'matmul'] + [1])  # the widest sum
@@ -341,10 +460,18 @@ def compile(m, matrix=1, vector=None, tiny=False):
     LV = max(lv, 1)  # the width of an index into a word of a vector
 
     def mem(n):
-        return slot[n] if n in slot else n
+        if n in slot:
+            return f'r{s_bank[slot[n]]}'
+        if n in c_bank:
+            return f'c{c_bank[n]}'
+        return n
 
     def stride(n):
-        return s_width[slot[n]] if n in slot else width[n]
+        if n in slot:
+            return rb_width[s_bank[slot[n]]]
+        if n in c_bank:
+            return cb_width[c_bank[n]]
+        return width[n]
 
     def lane(n, p):
         """Element p of word d from memory n, or of the vector n the lane computes."""
@@ -363,15 +490,17 @@ def compile(m, matrix=1, vector=None, tiny=False):
                 if isinstance(a, str) and a in inline_muls:
                     ms |= inline_muls[a]
             inline_muls[y] = ms
-    op_muls, mul_users, op_i = {}, {}, len(m.state) + len(active_rand)
-    for y, op, args in code:
-        if y not in inline:
+    first = len(m.state)
+    op_muls, mul_users = {}, {}
+    for idx, (kind, y, _) in enumerate(active):
+        if kind not in ('rand', 'out', 'next') and y in code_by_y:
+            _, args = code_by_y[y]
             ms = set().union(*(inline_muls[a] for a in args if isinstance(a, str) and a in inline_muls))
             if ms:
+                op_i = first + idx
                 op_muls[op_i] = ms
                 for name in ms:
                     mul_users.setdefault(name, []).append(op_i)
-            op_i += 1
     conflicts = {y: set() for y in mul_users}
     for ms in op_muls.values():
         for y in ms:
@@ -414,72 +543,92 @@ def compile(m, matrix=1, vector=None, tiny=False):
                             f'always @(posedge clk) l{k}_{n} <= {at(n, k - 1)};')
         return f'l{k}_{n}'
 
+    # Build inline vector-lane expressions in dependency order first.
+    for y, op, (a, *rest) in code:
+        if y not in inline:
+            continue
+        k = max(late.get(n, 0) for n in [a, *rest])
+        if op == 'mul':
+            ea, eb = (a, rest[0]) if width[a] >= width[rest[0]] else (rest[0], a)
+            late[y] = k + 1
+            if y in mul_slot:
+                slot_cases[mul_slot[y]].append((mul_users[y], at(ea, k), at(eb, k),
+                                                width[ea], width[eb], width[y]))
+            continue
+        if op == 'shr':
+            result = f'{at(a, k)} >>> {rest[0]}'
+        elif op == 'clamp':
+            w, e = width[a], at(a, k)
+            lo, hi = (f"{w}'sh{v & (1 << w) - 1:x}"
+                      for v in (max(rest[0], m.range[a][0]), min(rest[1], m.range[a][1])))
+            result = f'{e} < {lo} ? {lo} : {e} > {hi} ? {hi} : {e}'
+        else:
+            result = f'{at(a, k)} {SIGN[op]} {at(rest[0], k)}'
+        if tiny or op == 'shr':  # shr is pure wire slicing; tiny keeps all inline ops combinational
+            late[y] = k
+            computed.append(f'        wire signed [{width[y] - 1}:0] v_{y} = {result};')
+        else:
+            late[y] = k + 1
+            computed.append(f'        reg signed [{width[y] - 1}:0] v_{y}; '
+                            f'always @(posedge clk) v_{y} <= {result};')
+
     for h in m.state:
         operation(f'clear {h}', h, words(size[h]), 1)
-    first = len(ops)
-    for y, (n, b) in active_rand.items():  # lane p takes the draw gs holds for it
-        operation(f'rand {y} {n} {b}', y, words(n), 1, '', f'gs[p*32 + {32 - b} +: {b}]',
-                  tail=n - (words(n) - 1) * V - 1)
-    draws = ' || '.join(f'op == {i}' for i in range(first, len(ops))) or '0'
-    stored = {}  # for each vector the store engine stores, the matrix product that makes it
-    stream_op = None
-    for y, op, (a, *rest) in code:
-        if stream and y == stream['choice']:
+    assert len(ops) == first
+    rand_ops, stored, stream_op, emit = [], {}, None, None
+    for kind, y, r in active:
+        if kind == 'rand':
+            n, b = active_rand[y]
+            rand_ops.append(len(ops))
+            operation(f'rand {y} {n} {b}', y, words(n), 1, '', f'gs[p*32 + {32 - b} +: {b}]',
+                      tail=n - (words(n) - 1) * V - 1)
+        elif kind == 'out':
+            emit = len(ops)
+            operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J2)}; ', late=1)
+        elif kind == 'next':
+            a, = r
+            operation(f'next {y} {a}', y, words(size[y]), 1, '', lane(a, 'p'))
+        elif kind == 'stream_argmax':
             b, cols = stream['mat_x'], size[stream['mat_x']]
             read = f"base = {K}'d{mat_offset[stream['mat_w']]}; a = j >> {lv}; t = {lane(b, J2)}; "
             stream_op = len(ops)
             operation(f"stream_argmax {y} {stream['mat_w']} {b}", y, stream['N'], max(cols, S),
                       read, end=cols - 1, late=3)
-            continue
-        comment, rows = ' '.join(map(str, (op, y, a, *rest))), words(size[y])
-        if op == 'row':
-            operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
-        elif op == 'matmul':  # a row of the matrix lanes takes at least the S ticks the store engine needs
-            b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
-            read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J2)}; "
-            stored[y] = len(ops)
-            operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
-        elif op == 'take':  # each vector lane reads its own copy of the table
-            b, i = rest[0], min(width[rest[0]], index(size[a]))  # the index, from the low bits of an element of b
-            lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{mem(b)}[p*{stride(b)} +: {i}]];')
-            operation(comment, y, rows, 1, '', f'q_{a}', late=1)
-        elif op == 'argmax':  # a word a tick, against best, the largest element so far, in ix
-            n = size[a]
-            read = 'a = j; ' + ''.join(f'u[{p * W} +: {W}] = {lane(a, p)}; ' for p in range(V))
-            operation(comment, y, 1, words(n), read, f'better ? at{2 * V - 2} : ix', late=1 + lv,  # and a tick a round
-                      tail=n - (words(n) - 1) * V - 1)
-        else:  # on vectors as late as the latest it reads
-            k = max(late.get(n, 0) for n in [a, *rest])
-            if op == 'mul':
-                ea, eb = (a, rest[0]) if width[a] >= width[rest[0]] else (rest[0], a)
-                if y in inline:
-                    late[y] = k + 1
-                    if y in mul_slot:
-                        slot_cases[mul_slot[y]].append((mul_users[y], at(ea, k), at(eb, k),
-                                                        width[ea], width[eb], width[y]))
-                    continue
-                comb_muls.append((len(ops), at(ea, k), at(eb, k), width[ea], width[eb], width[y]))
-                operation(comment, y, rows, 1, '', 'cmp', late=k)
-                continue
-            if op == 'shr':
-                result = f'{at(a, k)} >>> {rest[0]}'
-            elif op == 'clamp':  # limits outside the bounds of a never apply
-                w, e = width[a], at(a, k)
-                lo, hi = (f"{w}'sh{v & (1 << w) - 1:x}"
-                          for v in (max(rest[0], m.range[a][0]), min(rest[1], m.range[a][1])))
-                result = f'{e} < {lo} ? {lo} : {e} > {hi} ? {hi} : {e}'
-            else:
-                result = f'{at(a, k)} {SIGN[op]} {at(rest[0], k)}'
-            if y in inline:  # combinational in tiny mode, or a register a tick later
-                if tiny:
-                    late[y] = k
-                    computed.append(f'        wire signed [{width[y] - 1}:0] v_{y} = {result};')
+        else:
+            op, (a, *rest) = code_by_y[y]
+            comment, rows = ' '.join(map(str, (op, y, a, *rest))), words(size[y])
+            if op == 'row':
+                operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
+            elif op == 'matmul':  # a row of the matrix lanes takes at least the S ticks the store engine needs
+                b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
+                read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J2)}; "
+                stored[y] = len(ops)
+                operation(comment, y, groups, max(cols, S), read, end=cols - 1, late=1)
+            elif op == 'take':  # each vector lane reads its own copy of the table
+                b, i = rest[0], min(width[rest[0]], index(size[a]))  # the index, from the low bits of an element of b
+                lookups.setdefault(a, []).append(f'{len(ops)}: q_{a} <= m_{a}[d_{mem(b)}[p*{stride(b)} +: {i}]];')
+                operation(comment, y, rows, 1, '', f'q_{a}', late=1)
+            elif op == 'argmax':  # a word a tick, against best, the largest element so far, in ix
+                n = size[a]
+                read = 'a = j; ' + ''.join(f'u[{p * W} +: {W}] = {lane(a, p)}; ' for p in range(V))
+                operation(comment, y, 1, words(n), read, f'better ? at{2 * V - 2} : ix', late=1 + lv,
+                          tail=n - (words(n) - 1) * V - 1)
+            else:  # on vectors as late as the latest it reads
+                k = max(late.get(n, 0) for n in [a, *rest])
+                if op == 'mul':
+                    ea, eb = (a, rest[0]) if width[a] >= width[rest[0]] else (rest[0], a)
+                    comb_muls.append((len(ops), at(ea, k), at(eb, k), width[ea], width[eb], width[y]))
+                    operation(comment, y, rows, 1, '', 'cmp', late=k)
+                elif op == 'shr':
+                    operation(comment, y, rows, 1, '', f'{at(a, k)} >>> {rest[0]}', late=k)
+                elif op == 'clamp':  # limits outside the bounds of a never apply
+                    w, e = width[a], at(a, k)
+                    lo, hi = (f"{w}'sh{v & (1 << w) - 1:x}"
+                              for v in (max(rest[0], m.range[a][0]), min(rest[1], m.range[a][1])))
+                    operation(comment, y, rows, 1, '', f'{e} < {lo} ? {lo} : {e} > {hi} ? {hi} : {e}', late=k)
                 else:
-                    late[y] = k + 1
-                    computed.append(f'        reg signed [{width[y] - 1}:0] v_{y}; '
-                                    f'always @(posedge clk) v_{y} <= {result};')
-            else:
-                operation(comment, y, rows, 1, '', result, late=k)
+                    operation(comment, y, rows, 1, '', f'{at(a, k)} {SIGN[op]} {at(rest[0], k)}', late=k)
+    draws = ' || '.join(f'op == {i}' for i in rand_ops) or '0'
     mul_decls, mul_logic = [], []
     for s, sc in enumerate(slot_cases):
         wa, wb, wy = max(c[3] for c in sc), max(c[4] for c in sc), max(c[5] for c in sc)
@@ -501,12 +650,8 @@ def compile(m, matrix=1, vector=None, tiny=False):
                          + '\n'.join(arms) + f'\n            endcase end\n'
                          f'        wire signed [{wy - 1}:0] cmp = cma * cmb;')
     computed = mul_decls + computed + mul_logic
-    emit = len(ops)
-    operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J2)}; ', late=1)
-    for h, a in m.next.items():
-        if h not in in_place:
-            operation(f'next {h} {a}', h, words(size[h]), 1, '', lane(a, 'p'))
-    N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values()) + list(s_depth.values()) + [V + 1]))
+    N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values())
+                  + list(rb_depth.values()) + list(cb_depth.values()) + [V + 1]))
 
     memories, reads, wires, packs, tables, fixed, wslots, cases, results = [], [], [], [], [], [], [], [], []
     emitted_roms = set()
@@ -520,9 +665,9 @@ def compile(m, matrix=1, vector=None, tiny=False):
             memories.append(f'    initial $readmemh("{mat_hex}", mat_m);')
             reads.append(f'        mat_q <= mat_m[k[{index(mat_rows) - 1}:0]]; mat_d <= mat_q;')
     for n, how in layout.items():
-        if how == 'matmul' or n in slot:
+        if how == 'matmul' or n in slot or n in c_bank:
             continue
-        w, address = width[n], {'vector': 'a', 'row': 'k'}[how] if how != 'table' else None
+        w = width[n]
         if how == 'table':  # a copy in each vector lane (or shared logic ROM in tiny mode)
             if tiny:
                 memories.append(rom_func(n, const[n], w))
@@ -535,15 +680,44 @@ def compile(m, matrix=1, vector=None, tiny=False):
                               f'        initial $readmemh("{n}.hex", m_{n});\n'
                               f'        always @(posedge clk) case (op) {" ".join(lookups[n])} endcase')
             continue
+        # 'row' constants
         if tiny:
             memories.append(rom_func(n, const[n], w))
             emitted_roms.add(n)
             memories.append(f'    reg [{V * w - 1}:0] q_{n}, d_{n};')
-            reads.append(f'        q_{n} <= rom_{n}({address}[{index(depth[n]) - 1}:0]); d_{n} <= q_{n};')
+            reads.append(f'        q_{n} <= rom_{n}(k[{index(depth[n]) - 1}:0]); d_{n} <= q_{n};')
         else:
             memories.append(f'    reg [{V * w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
-            reads.append(f'        q_{n} <= m_{n}[{address}[{index(depth[n]) - 1}:0]]; d_{n} <= q_{n};')
+            reads.append(f'        q_{n} <= m_{n}[k[{index(depth[n]) - 1}:0]]; d_{n} <= q_{n};')
+
+    cb_hex = {}
+    bank_base_decls, bank_base_zeros = [], []
+    op_rbase = {}  # op_i -> list of base register assignments
+    for b, members in enumerate(cbanks):
+        bw, bd, ab = cb_width[b], cb_depth[b], index(cb_depth[b])
+        bdata = np.concatenate([const[n] for n in members])
+        if len(members) > 1:
+            bank_base_decls.append(f'    reg [{ab - 1}:0] crb_{b};')
+            bank_base_zeros.append(f'crb_{b} <= 0;')
+            for idx, (_, _, r) in enumerate(active):
+                for n in r:
+                    if n in c_bank and c_bank[n] == b:
+                        op_rbase.setdefault(first + idx, []).append(f"crb_{b} <= {ab}'d{c_off[n]};")
+            addr_expr = f'crb_{b} + a[{ab - 1}:0]'
+        else:
+            addr_expr = f'a[{ab - 1}:0]'
+        if tiny:
+            memories.append(rom_func(f'c{b}', bdata, bw))
+            memories.append(f'    reg [{V * bw - 1}:0] q_c{b}, d_c{b};')
+            reads.append(f'        q_c{b} <= rom_c{b}({addr_expr}); d_c{b} <= q_c{b};')
+        else:
+            hname = f'0_c{b}.hex'
+            cb_hex[hname] = (bdata, bw)
+            memories.append(f'    reg [{V * bw - 1}:0] m_c{b} [0:{bd - 1}], q_c{b}, d_c{b};')
+            memories.append(f'    initial $readmemh("{hname}", m_c{b});')
+            reads.append(f'        q_c{b} <= m_c{b}[{addr_expr}]; d_c{b} <= q_c{b};')
+
     stream_block = ''
     stream_g_update = ''
     if stream is not None:
@@ -591,14 +765,73 @@ def compile(m, matrix=1, vector=None, tiny=False):
             + f'    end\n'
         )
     in_block = ''
-    in_slot = slot[m.input] if vec_in else None
-    if vec_in:
-        in_n, in_w, in_sw, in_sd = size[m.input], width[m.input], s_width[in_slot], s_depth[in_slot]
+    in_slot = slot[in_vec] if vec_in else None
+    in_bank = s_bank[in_slot] if vec_in else None
+    sin_writes = []
+    if vec_in and sin is not None:
+        in_n, in_r, in_w = sin['N'], sin['R'], width[m.input]
+        wm = bits(*m.range[sin['w']])
+        acc_w, in_sw = width[sin['y']], rb_width[in_bank]
+        in_bits, in_jb = index(in_n + 1), index(in_n)
+        memories.append(rom_func('stream_in', m.const[sin['w']].T, wm))
+        sin_lines = [
+            f'    // Streaming input projection ({in_r} x {in_n}, {wm}-bit weights): accumulates directly into m_r{in_bank}.',
+            f'    reg [{in_bits - 1}:0] in_idx;',
+            f"    wire in_done = in_idx == {in_bits}'d{in_n};",
+            f'    wire in_take = ready && start;',
+            f'    wire [{in_r * wm - 1}:0] sin_col = rom_stream_in(in_idx[{in_jb - 1}:0]);',
+        ]
+        bin_in = m.range[m.input] == (0, 1)
+        if not bin_in:
+            sin_lines.append(f'    wire signed [{acc_w - 1}:0] sin_x = $signed(x[{in_w - 1}:0]);')
+            if wm == 3:
+                sin_lines.append(f'    wire signed [{acc_w - 1}:0] sin_x3 = sin_x + (sin_x <<< 1);')
+        for r_i in range(in_r):
+            prev_e = f"(in_idx == 0 ? {acc_w}'d0 : m_r{in_bank}[{r_i}][{acc_w - 1}:0])"
+            if bin_in:
+                sin_lines.append(f'    wire signed [{acc_w - 1}:0] sin_w{r_i} = $signed(sin_col[{r_i * wm} +: {wm}]);')
+                sin_lines.append(f"    wire [{acc_w - 1}:0] sin_n{r_i} = $signed({prev_e}) + (x[0] ? sin_w{r_i} : {acc_w}'sd0);")
+            elif wm <= 3:
+                sin_lines.append(f'    wire [{wm - 1}:0] sin_w{r_i} = sin_col[{r_i * wm} +: {wm}];')
+                if wm == 1:
+                    sin_lines.append(f"    wire [{acc_w - 1}:0] sin_t{r_i} = sin_w{r_i}[0] ? ~sin_x : {acc_w}'d0;")
+                    sub_b = f'sin_w{r_i}[0]'
+                elif wm == 2:
+                    sin_lines.append(f"    wire signed [{acc_w - 1}:0] sin_m{r_i} = sin_w{r_i}[0] ? sin_x : (sin_w{r_i}[1] ? (sin_x <<< 1) : {acc_w}'sd0);")
+                    sin_lines.append(f'    wire [{acc_w - 1}:0] sin_t{r_i} = sin_w{r_i}[1] ? ~sin_m{r_i} : sin_m{r_i};')
+                    sub_b = f'sin_w{r_i}[1]'
+                else:
+                    sin_lines.append(
+                        f"    wire signed [{acc_w - 1}:0] sin_m{r_i} = sin_w{r_i}[1:0] == 2'd0 ? (sin_w{r_i}[2] ? (sin_x <<< 2) : {acc_w}'sd0) : "
+                        f"sin_w{r_i}[1:0] == (sin_w{r_i}[2] ? 2'd3 : 2'd1) ? sin_x : sin_w{r_i}[1:0] == 2'd2 ? (sin_x <<< 1) : sin_x3;"
+                    )
+                    sin_lines.append(f'    wire [{acc_w - 1}:0] sin_t{r_i} = sin_w{r_i}[2] ? ~sin_m{r_i} : sin_m{r_i};')
+                    sub_b = f'sin_w{r_i}[2]'
+                sin_lines.append(f'    wire [{acc_w}:0] sin_s{r_i} = {{{prev_e}, {sub_b}}} + {{sin_t{r_i}, {sub_b}}};')
+                sin_lines.append(f'    wire [{acc_w - 1}:0] sin_n{r_i} = sin_s{r_i}[{acc_w}:1];')
+            else:
+                sin_lines.append(
+                    f'    wire [{acc_w - 1}:0] sin_n{r_i} = $signed({prev_e}) + $signed(sin_col[{r_i * wm} +: {wm}]) * sin_x;'
+                )
+            val_e = f"{{{{{in_sw - acc_w}{{sin_n{r_i}[{acc_w - 1}]}}}}, sin_n{r_i}}}" if in_sw > acc_w else f'sin_n{r_i}'
+            sin_writes.append(f'm_r{in_bank}[{r_i}] <= {val_e};')
+        sin_lines += [
+            '    always @(posedge clk) begin',
+            '        if (rst) in_idx <= 0;',
+            '        else if (in_take) in_idx <= in_idx + 1;',
+            f'        else if (v == 0 && op1 == op && op == {first} && in_done && (left == 0 || dest != wslot)) in_idx <= 0;',
+            '    end',
+        ]
+        in_block = '\n'.join(sin_lines) + '\n'
+    elif vec_in:
+        in_n, in_w, in_sw, in_sd = size[m.input], width[m.input], rb_width[in_bank], rb_depth[in_bank]
+        in_off = s_off[in_slot]
         in_bits, in_ab = index(in_n + 1), index(in_sd)
         in_val = (f'{{{{{in_sw - in_w}{{x[{in_w - 1}]}}}}, x[{in_w - 1}:0]}}'
                   if in_sw > in_w else f'x[{in_sw - 1}:0]')
         def _in_addr(src):
-            return f'{{{{{in_ab - in_bits}{{1\'b0}}}}, {src}}}' if in_ab > in_bits else f'{src}[{in_ab - 1}:0]'
+            base = f'{{{{{in_ab - in_bits}{{1\'b0}}}}, {src}}}' if in_ab > in_bits else f'{src}[{in_ab - 1}:0]'
+            return f"{base} + {in_ab}'d{in_off}" if in_off else base
         if V == 1:
             in_pack = (
                 f'    wire [{in_sw - 1}:0] in_word = {in_val};\n'
@@ -636,40 +869,60 @@ def compile(m, matrix=1, vector=None, tiny=False):
             f'    wire in_take = ready && start;\n'
             + in_pack
         )
-    for s in slots:
-        sw, sd = s_width[s], s_depth[s]
-        memories.append(f'    reg [{V * sw - 1}:0] m_{s} [0:{sd - 1}], q_{s}, d_{s};')
-        reads.append(f'        q_{s} <= m_{s}[a[{index(sd) - 1}:0]]; d_{s} <= q_{s};')
-        has_mat = any(slot[y] == s for y in stored)
-        has_stream = stream is not None and slot[stream['choice']] == s
+    if has_multi_rbank:
+        bank_base_decls.append(f'    reg [{N - 1}:0] wbase;')
+        bank_base_zeros.append('wbase <= 0;')
+    for b, members in enumerate(rbanks):
+        bw, bd, ab = rb_width[b], rb_depth[b], index(rb_depth[b])
+        mset = set(members)
+        if len(members) > 1:
+            bank_base_decls.append(f'    reg [{ab - 1}:0] rrb_{b};')
+            bank_base_zeros.append(f'rrb_{b} <= 0;')
+            for idx, (_, _, r) in enumerate(active):
+                for n in r:
+                    if n in slot and slot[n] in mset:
+                        op_rbase.setdefault(first + idx, []).append(f"rrb_{b} <= {ab}'d{s_off[slot[n]]};")
+            addr_expr = f'rrb_{b} + a[{ab - 1}:0]'
+        else:
+            addr_expr = f'a[{ab - 1}:0]'
+        memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], q_r{b}, d_r{b};')
+        reads.append(f'        q_r{b} <= m_r{b}[{addr_expr}]; d_r{b} <= q_r{b};')
+        has_mat = any(slot[y] in mset for y in stored)
+        has_stream = stream is not None and slot[stream['choice']] in mset
         writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops)
-                              if o[1] in slot and slot[o[1]] == s and i != stored.get(o[1]) and i != stream_op)
+                              if o[1] in slot and slot[o[1]] in mset and i != stored.get(o[1]) and i != stream_op)
         if has_mat:
-            elem = lambda p: f'outs_w[{p * A} +: {sw}]' if sw <= A else f"{{{sw - A}'d0, outs_w[{p * A} +: {A}]}}"
+            elem = lambda p: f'outs_w[{p * A} +: {bw}]' if bw <= A else f"{{{bw - A}'d0, outs_w[{p * A} +: {A}]}}"
             packed = ', '.join(elem(p) for p in reversed(range(V)))
-            reads.append(f'        if (left != 0 && dest == {sid[s]}) m_{s}[oa[{index(sd) - 1}:0]] <= {{{packed}}};')
+            reads.append(f'        if (left != 0 && dest == {bid[b]}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
         if has_stream:
             prefix = 'else ' if has_mat else ''
             s_ib = index(stream['N'])
-            pad = f"{sw - s_ib}'d0, " if sw > s_ib else ''
-            val_expr = f'{{{pad}s_win}}' if sw > s_ib else f's_win[{sw - 1}:0]'
-            reads.append(f'        {prefix}if (put[5] && op == {stream_op}) m_{s}[0] <= {val_expr};')
+            pad = f"{bw - s_ib}'d0, " if bw > s_ib else ''
+            val_expr = f'{{{pad}s_win}}' if bw > s_ib else f's_win[{bw - 1}:0]'
+            st_off = s_off[slot[stream['choice']]]
+            reads.append(f'        {prefix}if (put[5] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
         if writers:
             prefix = 'else ' if (has_mat or has_stream) else ''
-            reads.append(f'        {prefix}if (put[2 + deep] && ({writers})) m_{s}[o[{index(sd) - 1}:0]] <= r_{s};')
-            wires.append(f'    wire [{V * sw - 1}:0] r_{s};')
-            packs.append(f'        assign r_{s}[p*{sw} +: {sw}] = r[{sw - 1}:0];')
-        if s == in_slot:
+            reads.append(f'        {prefix}if (put[2 + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
+            wires.append(f'    wire [{V * bw - 1}:0] r_r{b};')
+            packs.append(f'        assign r_r{b}[p*{bw} +: {bw}] = r[{bw - 1}:0];')
+        if b == in_bank:
             prefix = 'else ' if (has_mat or has_stream or writers) else ''
-            reads.append(f'        {prefix}if (in_we) m_{s}[in_wa] <= in_word;')
+            if sin is not None:
+                reads.append(f'        {prefix}if (in_take) begin {" ".join(sin_writes)} end')
+            else:
+                reads.append(f'        {prefix}if (in_we) m_r{b}[in_wa] <= in_word;')
     T = 2 + max(o[7] for o in ops)  # the stage of the latest result
     for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
+        extra = (' '.join(op_rbase[i]) + ' ') if i in op_rbase else ''
         fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
                      + ('' if end is None else f"jend <= {N}'d{end}; mat <= 1; ")
                      + (f"deep <= {N}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
-                     + f'end  // {comment}')
+                     + extra + f'end  // {comment}')
         if y in slot:
-            wslots.append(f"            {i}: wslot <= {S_BITS}'d{sid[slot[y]]};")
+            wb_asgn = f" wbase <= {N}'d{s_off[slot[y]]};" if (has_multi_rbank and s_off[slot[y]]) else ''
+            wslots.append(f"            {i}: begin wslot <= {S_BITS}'d{bid[s_bank[slot[y]]]};{wb_asgn} end")
         if read:
             cases.append(f'            {i}: begin {read}end')
         if result != '0':
@@ -786,15 +1039,15 @@ module permacast (
     reg [{N - 1}:0] imax, jmax, jend, deep;
     reg [{LV - 1}:0] tail;
     reg [{S_BITS - 1}:0] wslot;
-    reg [{index(len(ops)) - 1}:0] op1;
+{nl.join(bank_base_decls) + (nl if bank_base_decls else '')}    reg [{index(len(ops)) - 1}:0] op1;
     reg mat;
     always @(posedge clk) begin
         op1 <= rst ? ~{index(len(ops))}'d0 : op;
-        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;
+        imax <= 0; jmax <= 0; jend <= ~{N}'d0; mat <= 0; deep <= 0; tail <= 0;{" " + " ".join(z for z in bank_base_zeros if not z.startswith("wbase")) if any(not z.startswith("wbase") for z in bank_base_zeros) else ""}
         case (op1)
 {nl.join(fixed)}
         endcase
-        wslot <= 0;  // from op, so valid on the cycle op1 == op for the store-engine hazard guard
+        wslot <= 0;{" wbase <= 0;" if has_multi_rbank else ""}  // from op, so valid on the cycle op1 == op
         case (op)
 {nl.join(wslots)}
         endcase
@@ -833,7 +1086,7 @@ module permacast (
     end endgenerate
     always @(posedge clk) begin
         if (left != 0) begin oa <= oa + 1; left <= left - 1; end
-        if (put[3] && mat{'' if stream_op is None else f' && op != {stream_op}'}) begin oa <= i3 * {S}; left <= {S}; dest <= wslot; end
+        if (put[3] && mat{'' if stream_op is None else f' && op != {stream_op}'}) begin oa <= {'wbase + ' if has_multi_rbank else ''}i3 * {S}; left <= {S}; dest <= wslot; end
         if (rst) left <= 0;
     end
 {stream_block}
@@ -878,7 +1131,7 @@ module permacast (
         end else if (v[2 + deep] && !v[1 + deep])  // the last result is being stored
             op <= op == {len(ops) - 1} ? {first} : op + 1;
         else if (v == 0 && op1 == op && (op != {first} || {'in_done' if vec_in else 'start'}) && (left == 0 || dest != wslot)) begin  // begin
-            i <= 0; j <= 0; k <= base; o <= 0; run <= 1;
+            i <= 0; j <= 0; k <= base; o <= {'wbase' if has_multi_rbank else '0'}; run <= 1;
         end
     end
 
@@ -920,11 +1173,14 @@ endmodule
             files[mat_hex] = '\n'.join(f'{sum((v & (1 << M) - 1) << p * M for p, v in enumerate(row)):x}'
                                        for row in mat_data.tolist()) + '\n'
         for n, c in const.items():
-            if layout[n] == 'matmul':
+            if layout[n] == 'matmul' or n in c_bank:
                 continue
             w = width[n]
             files[f'{n}.hex'] = '\n'.join(f'{sum((v & (1 << w) - 1) << p * w for p, v in enumerate(row)):x}'
                                           for row in c.tolist()) + '\n'
+        for hname, (bdata, bw) in cb_hex.items():
+            files[hname] = '\n'.join(f'{sum((v & (1 << bw) - 1) << p * bw for p, v in enumerate(row)):x}'
+                                     for row in bdata.tolist()) + '\n'
     return files
 
 

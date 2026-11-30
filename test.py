@@ -244,7 +244,7 @@ endmodule
 '''
 
 
-def chip_bridges(text, data, seed, lanes):
+def chip_bridges(text, data, seed, lanes, tiny=False):
     """Verify both UART (chip.v) and Kintex-7 JTAG (boards/k7-480t.v) bridges bit for bit."""
     model = Model(text, seed)
     vec = model.shape[model.input][0] if model.shape[model.input] else 0
@@ -254,10 +254,11 @@ def chip_bridges(text, data, seed, lanes):
     out_signed = int(out_lo < 0)
     expected = ''.join(' '.join(map(str, model.step(x))) + '\n' for x in data)
     params = [('OUT_LEN', out_len), ('OUT_BYTES', out_bytes), ('OUT_SIGNED', out_signed)]
-    uart_out = simulate(text, ['chip_tb.v', 'chip.v'], lanes, (data, {'seed': seed}), vec=vec, params=params)[0]
+    uart_out = simulate(text, ['chip_tb.v', 'chip.v'], lanes, (data, {'seed': seed}),
+                        tiny=tiny, vec=vec, params=params)[0]
     assert uart_out == expected, ('uart', uart_out, expected)
     jtag_out = simulate(text, ['jtag_tb.v', 'boards/k7-480t.v'], lanes, (data, {'seed': seed}),
-                        vec=vec, params=params, extra_files=[('jtag_tb.v', JTAG_TB)])[0]
+                        tiny=tiny, vec=vec, params=params, extra_files=[('jtag_tb.v', JTAG_TB)])[0]
     assert jtag_out == expected, ('jtag', jtag_out, expected)
 
 
@@ -484,6 +485,95 @@ out y
     vec_rec_data = rng.integers(-128, 128, (15, 5)).tolist()
     for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((1, 1), True)]:
         checks.append(pool.submit(outputs, vec_rec, vec_rec_data, 1, lns, tiny_flag))
+    # Multi-layer banked RAM + banked const vectors + early next + 2-bit streaming input projection
+    vec_banked = '''permacast 0
+in x 6 -128 127
+state h1 4 -127 127
+state p1 4 -127 127
+state h2 4 -127 127
+state p2 4 -127 127
+const W0 4 6
+-2 1 0 -1 1 -2
+1 -2 -1 0 -2 1
+0 1 -2 1 -1 0
+-1 0 1 -2 0 1
+const s0 4
+5 7 3 9
+const b0 4
+12 -8 4 -15
+const W1 4 4
+2 -1 0 3
+-3 1 2 -1
+1 2 -3 0
+0 -2 1 2
+const s1 4
+4 6 5 3
+const b1 4
+-6 9 -3 7
+const W2 4 4
+-1 2 1 -2
+2 -3 0 1
+0 1 -2 3
+3 0 -1 -2
+const s2 4
+3 5 7 4
+const b2 4
+8 -4 11 -9
+const Wo 2 4
+1 -2 1 0
+-1 1 2 -1
+const bo 2
+5 -3
+matmul x0a W0 x
+mul x0s x0a s0
+add x0b x0s b0
+shr x0c x0b 7
+clamp x0 x0c -127 127
+sub pd1 p1 x0
+add pt1 x0 pd1
+clamp xin1 pt1 -127 127
+next p1 x0
+matmul c0 W1 xin1
+mul c1 c0 s1
+add c2 c1 b1
+shr c3 c2 7
+clamp h1n c3 -127 127
+next h1 h1n
+add xm0 x0 h1n
+clamp x1 xm0 -127 127
+sub pd2 p2 x1
+add pt2 x1 pd2
+clamp xin2 pt2 -127 127
+next p2 x1
+matmul d0 W2 xin2
+mul d1 d0 s2
+add d2 d1 b2
+shr d3 d2 7
+clamp h2n d3 -127 127
+next h2 h2n
+add xm1 x1 h2n
+clamp x2 xm1 -127 127
+matmul y0 Wo x2
+add y y0 bo
+out y
+'''
+    vec_banked_data = rng.integers(-128, 128, (12, 6)).tolist()
+    for lns, tiny_flag in [((1, 1), False), ((4, 2), False), ((16, 4), False), ((1, 1), True)]:
+        checks.append(pool.submit(outputs, vec_banked, vec_banked_data, 1, lns, tiny_flag))
+    # Wide-weight (>3-bit) streaming input projection in --tiny mode
+    vec_wide_in = '''permacast 0
+in x 5 -128 127
+const W0 3 5
+9 -7 4 -11 6
+-5 8 -10 3 -2
+7 -6 5 -4 10
+const b0 3
+10 -20 15
+matmul y0 W0 x
+add y y0 b0
+out y
+'''
+    checks.append(pool.submit(outputs, vec_wide_in, vec_rec_data[:10], 1, (1, 1), True))
     # UART (chip.v) + K7 JTAG (boards/k7-480t.v) across all 3 I/O shapes:
     # scalar 1B (language), vector 2B unsigned >255 (chess), vector 2B signed multi-out (driving).
     vec_u16 = '\n'.join([
@@ -496,6 +586,7 @@ out y
     checks.append(pool.submit(chip_bridges, tiny_stream, [0, 1, 2, 3, 2, 1], 7, (1, 1)))
     checks.append(pool.submit(chip_bridges, vec_u16, vec_ff_data[:6], 1, (4, 2)))
     checks.append(pool.submit(chip_bridges, vec_rec, vec_rec_data[:6], 1, (4, 2)))
+    checks.append(pool.submit(chip_bridges, vec_banked, vec_banked_data[:6], 1, (1, 1), True))
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()

@@ -66,38 +66,41 @@ here matches [ref.py](ref.py) bit for bit.
 | stories-2 | 256 | 4 | 3,288 | 78.1 | 23,764 | 30,734 | 11,943 | 112 | 4 |
 | levels3-units404 | 1 | 1 | 483,125 | 59.9 | 124 | 1,786 | 876 | 96 | 1 |
 | levels3-units404 | 32 | 4 | 15,845 | 83.2 | 5,253 | 8,209 | 3,666 | 112 | 4 |
-| levels3-units404 | 256 | 4 | 2,721 | 77.1 | **28,327** | 52,727 | 13,058 | 133 | 4 |
+| levels3-units404 | 256 | 4 | 2,714 | 73.6 | **27,127** | 52,750 | 13,173 | 133 | 4 |
 | levels3-units600-steps40k | 32 | 4 | 30,526 | 69.2 | 2,268 | 9,449 | 3,792 | 188 | 4 |
 | levels3-units600-steps40k | 256 | 4 | 5,078 | does not fit | | | | | |
-| chess-ecp5 | 256 | 4 | 5,226 | 72.8 | **13,932** | 55,780 | 16,298 | 135 | 12 |
-| driving-ecp5 | 256 | 4 | 5,444 | does not route in 60 min | — | 53,759 (synth) | 24,287 (synth) | 108 (synth) | 12 (synth) |
+| mingru6-ecp5 | 256 | 4 | 5,838 | 51.6 | **8,833** | 57,286 | 15,591 | 198 | 12 |
+| chess-ecp5 | 256 | 4 | 5,221 | 66.5 | **12,738** | 51,952 | 13,163 | 142 | 12 |
+| driving-ecp5 | 256 | 4 | 5,579 | 64.6 | **11,581** | 54,871 | 13,263 | 117 | 12 |
 
-*(Honest note on `driving-ecp5`: Yosys synthesizes `driving-ecp5` cleanly onto ECP5-85F using only 108/208 `DP16KD`, 12/156 `MULT18X18D`, and 53,759/83,640 `LUT4`, but its 12 small-depth state/input vectors infer 24,287 flip-flops instead of BRAMs, preventing `nextpnr-ecp5` from closing routing within 60 minutes—an open Compiler Golf optimization target.)*
+*(Note: Small-depth `≤ 64`-word constant-vector ROMs and RAM slots now pack into shared `DP16KD` banks with early `next` scheduling and combinational `shr`, cutting `driving-ecp5` from 24,287 FFs + 304 `TRELLIS_DPR16X4` to 13,263 FFs + 0 `TRELLIS_DPR16X4` and closing `nextpnr-ecp5` in ~14 min—all three ECP5 flagships now close full P&R. On `levels3-units404` and `chess-ecp5`, seed-1 `nextpnr-ecp5` Fmax shifted slightly from earlier builds—77.1 → 73.6 MHz and 72.8 → 66.5 MHz—while LUTs/FFs dropped and `ticks` improved.)*
 
 ## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
 
-- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with shared vector-lane multipliers).
+- **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with shared vector-lane multipliers and small-depth ROM/RAM bank packing).
 - **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
 - Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up (`#6` / `#7`). At 150 MHz, all three K7 flagships beat both 1-core `cpu.c` and 1-stream RTX 3090 (while losing to 1,024-stream GPU throughput by ~30–42×).
 
 | Task | Model | Matrix × Vector | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
 | Language | `mingru7-units448-k7` | 512 × 8 | 20,655 | 7,262 B/s | 1.09× / 5.29× | 89,452 | 47,579 | 730 | 24 |
-| Language | `mingru7-units448-k7` | 512 × 16 | 18,964 | **7,910 B/s** | 1.19× / 5.77× | 125,543 | 72,386 | 730 | 48 |
+| Language | `mingru7-units448-k7` | 512 × 16 | 18,951 | **7,915 B/s** | 1.19× / 5.77× | 75,124 | 35,644 | 740 (+48 R18) | 48 |
 | Chess | `chess-k7` | 512 × 8 | 17,744 | 8,454 moves/s | 1.15× / 3.54× | — | — | — | — |
-| Chess | `chess-k7` | 512 × 16 | 16,969 | **8,840 moves/s** | 1.20× / 3.70× | 90,227 | 44,323 | 644 (+9 R18) | 48 |
+| Chess | `chess-k7` | 512 × 16 | 16,951 | **8,849 moves/s** | 1.20× / 3.70× | 67,786 | 30,590 | 644 (+36 R18) | 48 |
 | Driving | `driving-k7` | 512 × 8 | 21,258 | 7,056 fps | 1.03× / 5.09× | — | — | — | — |
-| Driving | `driving-k7` | 512 × 16 | 19,616 | **7,647 fps** | 1.11× / 5.51× | 118,730 | 68,681 | 680 | 48 |
+| Driving | `driving-k7` | 512 × 16 | 19,604 | **7,651 fps** | 1.11× / 5.52× | 68,082 | 32,468 | 698 (+23 R18) | 48 |
 
 ## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
 
-- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, `sg13g2_stdcell_typ_1p20V_25C.lib`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + fused streaming `matmul → sampling/argmax` tail + combinational inline ops).
-- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `4 × 2` (8-tile) slot provides ~272,000 µm² core area.
+- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, `sg13g2_stdcell_typ_1p20V_25C.lib`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + streaming vector-input `matmul` projection + fused streaming `matmul → sampling/argmax` tail + combinational inline ops).
+- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm² and a `4 × 2` (8-tile) slot provides ~272,000 µm² core area.
 
 | Task | Build | Ticks/step | Flip-flops | Sequential area, µm² | Total area, µm² | Est. TT IHP slot |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Language | `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 792,008 | >24 tiles (does not fit) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,423 | 1,796 | 87,984 | **165,731** | `4 × 2` (~61% density) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,423 | 1,957 | 95,871 | **179,119** | `4 × 2` (~66%) / `6 × 2` |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 8,790 | 2,147 | 105,179 | **198,675** | `4 × 2` (~73%) / `6 × 2` |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 7,050 | 5,691 | 278,795 | **467,385** | `8 × 2` (512B frame FFs) |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,423 | 1,732 | 84,849 | **167,158** | `4 × 2` (~61% density) |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,423 | 1,904 | 93,275 | **181,464** | `4 × 2` (~67%) / `6 × 2` |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,445 | 633 | 31,010 | **79,323** | **`2 × 2`** (~58% density) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 6,445 | 824 | 40,367 | **97,626** | **`2 × 2`** (~72%) / `3 × 2` |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,413 | 1,374 | 67,311 | **162,149** | **`4 × 2`** (~60% density) |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 1,413 | 1,652 | 80,929 | **188,946** | **`4 × 2`** (~69%) / `6 × 2` |
