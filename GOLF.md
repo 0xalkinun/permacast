@@ -127,11 +127,13 @@ Compile the pinned canonical model **`levels3-units404`** (SHA-256
 - Ranked by **steps per second** (`clock_MHz * 1e6 / ticks_per_step`), with
   logic cells, flip-flops, block RAMs and multipliers reported honestly.
 
-| Entry | Matrix × Vector | Ticks/step | Clock, MHz | Steps/s | Logic cells | BRAMs |
+| Entry | `L × V × U` | Ticks/step | Clock, MHz | Steps/s | Logic cells | BRAMs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `compile.py` (shared vec mul) | 256 × 4 | 2,721 | 77.1 | **28,327** | 52,727 | 133 |
-| `compile.py` (`70751cb`) | 256 × 4 | 2,721 | 72.1 | 26,495 | 52,625 | 133 |
-| `compile.py` (`2fefbaf`) | 256 × 4 | 2,721 | 70.4 | 25,890 | 42,055 | 133 |
+| `compile.py` (K-unroll `U=2`) | 256 × 4 × 2 | **1,709** | 69.4 | **40,595** | 48,532 | 155 |
+| `compile.py` (K-unroll `U=4`) | 128 × 8 × 4 | 1,396 | 52.3 | 37,463 | 41,406 | 163 |
+| `compile.py` (shared vec mul) | 256 × 4 × 1 | 2,721 | 77.1 | 28,327 | 52,727 | 133 |
+| `compile.py` (`70751cb`) | 256 × 4 × 1 | 2,721 | 72.1 | 26,495 | 52,625 | 133 |
+| `compile.py` (`2fefbaf`) | 256 × 4 × 1 | 2,721 | 70.4 | 25,890 | 42,055 | 133 |
 
 ## Track 3: Baseline Bounty
 

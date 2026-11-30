@@ -68,14 +68,19 @@ here matches [ref.py](ref.py) bit for bit.
 | stories-2 | 256 | 4 | 3,288 | 78.1 | 23,764 | 30,734 | 11,943 | 112 | 4 |
 | levels3-units404 | 1 | 1 | 483,125 | 59.9 | 124 | 1,786 | 876 | 96 | 1 |
 | levels3-units404 | 32 | 4 | 15,845 | 83.2 | 5,253 | 8,209 | 3,666 | 112 | 4 |
-| levels3-units404 | 256 | 4 | 2,714 | 73.6 | **27,127** | 52,750 | 13,173 | 133 | 4 |
+| levels3-units404 | 256 | 4 | 2,714 | 73.6 | 27,127 | 52,750 | 13,173 | 133 | 4 |
+| levels3-units404 (`U=2`) | 256 | 4 | **1,709** | 69.4 | **40,595** | 48,532 | 17,909 | 155 | 5 |
+| levels3-units404 (`U=4`) | 128 | 8 | 1,396 | 52.3 | 37,463 | 41,406 | 13,923 | 163 | 11 |
 | levels3-units600-steps40k | 32 | 4 | 30,526 | 69.2 | 2,268 | 9,449 | 3,792 | 188 | 4 |
 | levels3-units600-steps40k | 256 | 4 | 5,078 | does not fit | | | | | |
-| mingru6-ecp5 | 256 | 4 | 5,838 | 51.6 | **8,833** | 57,286 | 15,591 | 198 | 12 |
+| mingru6-ecp5 | 256 | 4 | 5,838 | 51.6 | 8,833 | 57,286 | 15,591 | 198 | 12 |
+| mingru6-ecp5 (`U=2`) | 128 | 4 | **4,653** | 59.2 | **12,722** | 34,146 | 9,869 | 133 | 8 |
 | chess-ecp5 | 256 | 4 | 5,221 | 66.5 | **12,738** | 51,952 | 13,163 | 142 | 12 |
-| driving-ecp5 | 256 | 4 | 5,579 | 64.6 | **11,581** | 54,871 | 13,263 | 117 | 12 |
+| chess-ecp5 (`U=2`) | 128 | 4 | 4,944 | 56.1 | 11,350 | 32,916 | 9,076 | 142 | 9 |
+| driving-ecp5 | 256 | 4 | 5,579 | 64.6 | 11,581 | 54,871 | 13,263 | 117 | 12 |
+| driving-ecp5 (`U=2`) | 128 | 4 | **4,133** | 48.2 | **11,668** | 33,355 | 9,412 | 121 | 9 |
 
-*(Note: Small-depth `≤ 64`-word constant-vector ROMs and RAM slots now pack into shared `DP16KD` banks with early `next` scheduling and combinational `shr`, cutting `driving-ecp5` from 24,287 FFs + 304 `TRELLIS_DPR16X4` to 13,263 FFs + 0 `TRELLIS_DPR16X4` and closing `nextpnr-ecp5` in ~14 min—all three ECP5 flagships now close full P&R. On `levels3-units404` and `chess-ecp5`, seed-1 `nextpnr-ecp5` Fmax shifted slightly from earlier builds—77.1 → 73.6 MHz and 72.8 → 66.5 MHz—while LUTs/FFs dropped and `ticks` improved.)*
+*(Note: Real `nextpnr-ecp5` P&R at `U=2` pushes `levels3-units404` to **40,595 steps/s** (+43% over the prior 28,327 record, with fewer LUTs) and `mingru6-ecp5` (`128 × 4 × 2`) to **12,722 B/s** (+44% faster with 40% fewer LUTs and 33% fewer BRAMs). Notice `levels3-units404` `128 × 8 × 4` has fewer ticks (1,396 vs. 1,709) but lower routed Fmax (52.3 vs. 69.4 MHz, `LTP` 19 vs. 15), illustrating why `bench.py --rtl` gates on logic depth. The `128 × 4 × 2` `chess-ecp5` and `driving-ecp5` rows above were routed before constant `shr`/`clamp` table specialization cut their post-synth `LTP` from 29–30 → 23–24.)*
 
 ## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
 
@@ -97,18 +102,18 @@ here matches [ref.py](ref.py) bit for bit.
 
 ## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
 
-- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, `sg13g2_stdcell_typ_1p20V_25C.lib`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + streaming vector-input `matmul` projection + fused streaming `matmul → sampling/argmax` tail + combinational inline ops).
-- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm² and a `4 × 2` (8-tile) slot provides ~272,000 µm² core area.
+- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax).
+- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm², `3 × 2` provides ~204,000 µm², and `4 × 2` (8-tile) provides ~272,000 µm² core area.
 
 | Task | Build | Ticks/step | Flip-flops | Sequential area, µm² | Total area, µm² | Est. TT IHP slot |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Language | `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 792,008 | >24 tiles (does not fit) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,423 | 1,732 | 84,849 | **167,158** | `4 × 2` (~61% density) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,423 | 1,904 | 93,275 | **181,464** | `4 × 2` (~67%) / `6 × 2` |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,445 | 633 | 31,010 | **79,323** | **`2 × 2`** (~58% density) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 6,445 | 824 | 40,367 | **97,626** | **`2 × 2`** (~72%) / `3 × 2` |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,413 | 1,374 | 67,311 | **162,149** | **`4 × 2`** (~60% density) |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 1,413 | 1,652 | 80,929 | **188,946** | **`4 × 2`** (~69%) / `6 × 2` |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,365 | 1,343 | 65,792 | **128,389** | **`3 × 2`** (~63% density) / `4 × 2` (~47%) |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,365 | 1,515 | 74,218 | **142,796** | **`3 × 2`** (~70% density) / `4 × 2` (~52%) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,433 | 447 | 21,898 | **63,404** | **`2 × 2`** (~47% density) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 6,433 | 553 | 27,091 | **72,368** | **`2 × 2`** (~53% density) |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,378 | 1,161 | 56,876 | **140,079** | **`3 × 2`** (~69% density) / `4 × 2` (~51%) |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 1,378 | 1,357 | 66,478 | **156,056** | **`3 × 2`** (~76%) / `4 × 2` (~57%) |
 
 ## Energy Baselines (Watts & Joules/step)
 

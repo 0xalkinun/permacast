@@ -210,71 +210,75 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             if not (stream and y in stream['nodes']) and not (sin and y == sin['y'])]
     active_rand = {y: v for y, v in m.rand.items() if not (stream and stream['rand'] and y == stream['rand'][0])}
 
-    # Fuse matmul -> [mul const] -> [add const] -> [shr k] -> [clamp lo hi] into
-    # the store engine (FPGA mode): eliminates separate epilogue ops and shrinks
-    # matmul destination RAM slots from accumulator width (~19b) to output width (~8b).
-    mat_ep = {}  # y_final -> {'mul', 'add', 'shr', 'clamp', 'nodes'}
-    if not tiny:
-        c_uses = {}
-        for _, op, args in code:
-            for a in args:
-                if isinstance(a, str):
-                    c_uses[a] = c_uses.get(a, 0) + 1
-        c_uses[m.output] = c_uses.get(m.output, 0) + 1
-        for a in m.next.values():
-            c_uses[a] = c_uses.get(a, 0) + 1
-        dead_idx = set()
-        fused_code = []
-        i_c = 0
-        while i_c < len(code):
-            if i_c in dead_idx:
-                i_c += 1
-                continue
-            y, op, args = code[i_c]
-            if op == 'matmul':
-                cur, stage = y, 0
-                ep = {'mul': None, 'add': None, 'shr': 0, 'clamp': None, 'nodes': [y]}
-                j_c = i_c + 1
-                while j_c < len(code) and c_uses.get(cur, 0) == 1:
-                    if j_c in dead_idx:
-                        j_c += 1
-                        continue
-                    ny, nop, nargs = code[j_c]
-                    if stage <= 0 and nop == 'mul' and (
-                        (nargs[0] == cur and nargs[1] in m.const) or (nargs[1] == cur and nargs[0] in m.const)
-                    ):
-                        ep['mul'] = nargs[1] if nargs[0] == cur else nargs[0]
-                        cur, stage = ny, 1
-                        ep['nodes'].append(ny)
-                        dead_idx.add(j_c)
-                    elif stage <= 1 and nop == 'add' and (
-                        (nargs[0] == cur and nargs[1] in m.const) or (nargs[1] == cur and nargs[0] in m.const)
-                    ):
-                        ep['add'] = nargs[1] if nargs[0] == cur else nargs[0]
-                        cur, stage = ny, 2
-                        ep['nodes'].append(ny)
-                        dead_idx.add(j_c)
-                    elif stage <= 2 and nop == 'shr' and nargs[0] == cur:
-                        ep['shr'] = nargs[1]
-                        cur, stage = ny, 3
-                        ep['nodes'].append(ny)
-                        dead_idx.add(j_c)
-                    elif stage <= 3 and nop == 'clamp' and nargs[0] == cur:
-                        ep['clamp'] = (nargs[1], nargs[2])
-                        cur, stage = ny, 4
-                        ep['nodes'].append(ny)
-                        dead_idx.add(j_c)
-                    else:
-                        break
+    # Fuse matmul -> [mul const] -> ([shr] -> [add const] | [add const] -> [shr]) -> [clamp]
+    # into the store engine: shrinks matmul destination RAM slots from accumulator width
+    # (~14-19b) to output width (~8b) and eliminates separate epilogue ops/multipliers.
+    mat_ep = {}  # y_final -> {'mul', 'pre_shr', 'add', 'shr', 'clamp', 'nodes'}
+    c_uses = {}
+    for _, op, args in code:
+        for a in args:
+            if isinstance(a, str):
+                c_uses[a] = c_uses.get(a, 0) + 1
+    c_uses[m.output] = c_uses.get(m.output, 0) + 1
+    for a in m.next.values():
+        c_uses[a] = c_uses.get(a, 0) + 1
+    dead_idx = set()
+    fused_code = []
+    i_c = 0
+    while i_c < len(code):
+        if i_c in dead_idx:
+            i_c += 1
+            continue
+        y, op, args = code[i_c]
+        if op == 'matmul':
+            cur, stage = y, 0
+            ep = {'mul': None, 'pre_shr': 0, 'add': None, 'shr': 0, 'clamp': None, 'nodes': [y]}
+            j_c = i_c + 1
+            while j_c < len(code) and c_uses.get(cur, 0) == 1:
+                if j_c in dead_idx:
                     j_c += 1
-                if cur != y:
-                    mat_ep[cur] = ep
-                fused_code.append((cur, 'matmul', args))
-                i_c += 1
-            else:
-                fused_code.append((y, op, args))
-                i_c += 1
-        code = fused_code
+                    continue
+                ny, nop, nargs = code[j_c]
+                if stage <= 0 and nop == 'mul' and (
+                    (nargs[0] == cur and nargs[1] in m.const) or (nargs[1] == cur and nargs[0] in m.const)
+                ):
+                    ep['mul'] = nargs[1] if nargs[0] == cur else nargs[0]
+                    cur, stage = ny, 1
+                    ep['nodes'].append(ny)
+                    dead_idx.add(j_c)
+                elif stage <= 1 and nop == 'shr' and nargs[0] == cur:
+                    ep['pre_shr'] = min(nargs[1], 31)
+                    cur, stage = ny, 2
+                    ep['nodes'].append(ny)
+                    dead_idx.add(j_c)
+                elif stage <= 2 and nop == 'add' and (
+                    (nargs[0] == cur and nargs[1] in m.const) or (nargs[1] == cur and nargs[0] in m.const)
+                ):
+                    ep['add'] = nargs[1] if nargs[0] == cur else nargs[0]
+                    cur, stage = ny, 3
+                    ep['nodes'].append(ny)
+                    dead_idx.add(j_c)
+                elif stage <= 3 and ep['pre_shr'] == 0 and nop == 'shr' and nargs[0] == cur:
+                    ep['shr'] = min(nargs[1], 31)
+                    cur, stage = ny, 4
+                    ep['nodes'].append(ny)
+                    dead_idx.add(j_c)
+                elif stage <= 4 and nop == 'clamp' and nargs[0] == cur:
+                    ep['clamp'] = (nargs[1], nargs[2])
+                    cur, stage = ny, 5
+                    ep['nodes'].append(ny)
+                    dead_idx.add(j_c)
+                else:
+                    break
+                j_c += 1
+            if cur != y:
+                mat_ep[cur] = ep
+            fused_code.append((cur, 'matmul', args))
+            i_c += 1
+        else:
+            fused_code.append((y, op, args))
+            i_c += 1
+    code = fused_code
 
     def words(n, per=V):
         return -(-n // per)
@@ -330,7 +334,10 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     depth = {n: len(const[n]) if n in const else words(size[n]) for n in layout}
     depth.update({y: words(size[y], L) * S for y, op, _ in code if op == 'matmul'})  # whole rows of sums
     width = {n: bits(*m.range[n]) for n in m.range}
-    A = max([width[y] for y, op, _ in m.code if op == 'matmul'] + [1])  # the widest sum
+    mat_ys = [mat_ep[y]['nodes'][0] if y in mat_ep else y for y, op, _ in code if op == 'matmul']
+    if stream is not None:
+        mat_ys.append(stream['mat_y'])
+    A = max([width[y] for y in mat_ys] + [1])  # the widest sum computed in permacast_bank
     mats = [n for n in layout if layout[n] == 'matmul']
     M = max([width[n] for n in mats] + [1])  # every matrix for matmul is stored this wide
     width.update({n: M for n in mats})
@@ -379,8 +386,28 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     ep_mul_data = np.concatenate(ep_mul_chunks) if ep_mul_chunks else None
     ep_add_data = np.concatenate(ep_add_chunks) if ep_add_chunks else None
     EW = max(EW, A, EM, EA)
+    ep_pipe = 1 if (has_ep and tiny and ep_mul_data is None) else (2 if has_ep else 0)
+    has_unfused_mat = any(op == 'matmul' and y not in mat_ep for y, op, _ in code)
+    ep_pshr_vals = sorted(({ep['pre_shr'] for ep in mat_ep.values()} | ({0} if has_unfused_mat else set()))) if has_ep else [0]
+    ep_shr_vals = sorted(({ep['shr'] for ep in mat_ep.values()} | ({0} if has_unfused_mat else set()))) if has_ep else [0]
+    ew_lo, ew_hi = -(1 << (EW - 1)), (1 << (EW - 1)) - 1
+    ep_clamp_map = {}
+    ep_clamp_pairs = []
+    if has_ep:
+        for y_ep, ep in mat_ep.items():
+            if ep['clamp'] is not None:
+                pair = (max(ep['clamp'][0], ew_lo), min(ep['clamp'][1], ew_hi))
+                if pair not in ep_clamp_map:
+                    ep_clamp_pairs.append(pair)
+                    ep_clamp_map[pair] = len(ep_clamp_pairs)
+                ep['cl_idx'] = ep_clamp_map[pair]
+            else:
+                ep['cl_idx'] = 0
     EPM_K = index(max(ep_mul_rows, 1))
     EPA_K = index(max(ep_add_rows, 1))
+    EP_PS_B = index(len(ep_pshr_vals))
+    EP_SH_B = index(len(ep_shr_vals))
+    EP_CL_B = index(len(ep_clamp_pairs) + 1)
 
     # Pack non-constant vectors whose lifetimes do not overlap into shared RAM
     # slots, alias a state's next value onto the state when safe to update in
@@ -481,6 +508,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     for n in sorted(temps, key=lambda n: (width[n], depth[n]), reverse=True):
         best, best_cost = None, depth[n] * width[n]
         for s in slots:
+            if tiny and depth[n] == 1 and s_depth[s] > 1:
+                continue
             if not compatible(intervals[n], slot_segs[s]):
                 continue
             cost = max(s_depth[s], depth[n]) * max(s_width[s], width[n]) - s_depth[s] * s_width[s]
@@ -563,7 +592,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     TA = max([width[args[1]] for _, op, args in code if op == 'matmul'] + [1])  # widest matmul input
     X = 1 if vec_in else index(m.range[m.input][1] + 1)
     K = index(max([mat_rows] + [depth[n] for n in layout if layout[n] == 'row'] + [1]))
-    J2 = f'j2[{lv - 1}:0]' if lv else '0'  # the vector lane of column j2
+    RD = 1 if tiny else 2  # memory read pipeline stages (1 for tiny FF/logic ROM, 2 for FPGA BRAM)
+    J_RD = f'j{RD}[{lv - 1}:0]' if lv else '0'  # the vector lane of column j at read stage
     LV = max(lv, 1)  # the width of an index into a word of a vector
 
     def mem(n):
@@ -657,7 +687,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         k = max(late.get(n, 0) for n in [a, *rest])
         if op == 'mul':
             ea, eb = (a, rest[0]) if width[a] >= width[rest[0]] else (rest[0], a)
-            late[y] = k + 1
+            late[y] = k if tiny else (k + 1)
             if y in mul_slot:
                 slot_cases[mul_slot[y]].append((mul_users[y], at(ea, k), at(eb, k),
                                                 width[ea], width[eb], width[y]))
@@ -691,13 +721,13 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                       tail=n - (words(n) - 1) * V - 1)
         elif kind == 'out':
             emit = len(ops)
-            operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J2)}; ', late=1)
+            operation(f'out {m.output}', None, 1, size[m.output], f'a = j >> {lv}; t = {lane(m.output, J_RD)}; ', late=1)
         elif kind == 'next':
             a, = r
             operation(f'next {y} {a}', y, words(size[y]), 1, '', lane(a, 'p'))
         elif kind == 'stream_argmax':
             b, cols = stream['mat_x'], size[stream['mat_x']]
-            read = f"base = {K}'d{mat_offset[stream['mat_w']]}; a = j >> {lv}; t = {lane(b, J2)}; "
+            read = f"base = {K}'d{mat_offset[stream['mat_w']]}; a = j >> {lv}; t = {lane(b, J_RD)}; "
             stream_op = len(ops)
             operation(f"stream_argmax {y} {stream['mat_w']} {b}", y, stream['N'], max(cols, S),
                       read, end=cols - 1, late=3)
@@ -710,7 +740,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
                 cols_u = words(cols, U)
                 if U == 1:
-                    read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J2)}; "
+                    read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J_RD)}; "
                 else:
                     addr_e = f'j >> {lvu}' if lvu else 'j'
                     grp_e = f'j2[{lvu - 1}:0] * {U}' if lvu else '0'
@@ -753,16 +783,37 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 else:
                     operation(comment, y, rows, 1, '', f'{at(a, k)} {SIGN[op]} {at(rest[0], k)}', late=k)
     draws = ' || '.join(f'op == {i}' for i in rand_ops) or '0'
+    share_tiny_mul = tiny and ep_pipe == 2 and ep_mul_data is not None and len(slot_cases) == 1
     mul_decls, mul_logic = [], []
     for s, sc in enumerate(slot_cases):
         wa, wb, wy = max(c[3] for c in sc), max(c[4] for c in sc), max(c[5] for c in sc)
-        mul_decls.append(f'        reg signed [{wy - 1}:0] mp_{s};')
         arms = [f'                {", ".join(map(str, ois))}: begin ma_{s} = {ea}; mb_{s} = {eb}; end'
                 for ois, ea, eb, _, _, _ in sc]
-        mul_logic.append(f'        reg signed [{wa - 1}:0] ma_{s}; reg signed [{wb - 1}:0] mb_{s};\n'
-                         f'        always @* begin ma_{s} = 0; mb_{s} = 0; case (op)\n'
-                         + '\n'.join(arms) + f'\n            endcase end\n'
-                         f'        always @(posedge clk) mp_{s} <= ma_{s} * mb_{s};')
+        if share_tiny_mul and s == 0:
+            swa, swb, swy = max(wa, A), max(wb, EM), max(wy, EW)
+            mul_decls.append(f'        wire signed [{wy - 1}:0] mp_{s};')
+            mul_logic.append(
+                f'        reg signed [{wa - 1}:0] ma_{s}; reg signed [{wb - 1}:0] mb_{s};\n'
+                f'        always @* begin ma_{s} = 0; mb_{s} = 0; case (op)\n'
+                + '\n'.join(arms) + f'\n            endcase end\n'
+                f'        wire signed [{swa - 1}:0] sm_a = (left != 0 && ep_hm) ? $signed(outs_w[{A - 1}:0]) : ma_{s};\n'
+                f'        wire signed [{swb - 1}:0] sm_b = (left != 0 && ep_hm) ? $signed(ep_mul_q[{EM - 1}:0]) : mb_{s};\n'
+                f'        wire signed [{swy - 1}:0] sm_p = sm_a * sm_b;\n'
+                f'        assign mp_{s} = sm_p[{wy - 1}:0];\n'
+                f'        assign ep_shared_p = sm_p[{EW - 1}:0];'
+            )
+        elif tiny:
+            mul_decls.append(f'        wire signed [{wy - 1}:0] mp_{s};')
+            mul_logic.append(f'        reg signed [{wa - 1}:0] ma_{s}; reg signed [{wb - 1}:0] mb_{s};\n'
+                             f'        always @* begin ma_{s} = 0; mb_{s} = 0; case (op)\n'
+                             + '\n'.join(arms) + f'\n            endcase end\n'
+                             f'        assign mp_{s} = ma_{s} * mb_{s};')
+        else:
+            mul_decls.append(f'        reg signed [{wy - 1}:0] mp_{s};')
+            mul_logic.append(f'        reg signed [{wa - 1}:0] ma_{s}; reg signed [{wb - 1}:0] mb_{s};\n'
+                             f'        always @* begin ma_{s} = 0; mb_{s} = 0; case (op)\n'
+                             + '\n'.join(arms) + f'\n            endcase end\n'
+                             f'        always @(posedge clk) mp_{s} <= ma_{s} * mb_{s};')
     if comb_muls:
         wa = max(c[3] for c in comb_muls)
         wb = max(c[4] for c in comb_muls)
@@ -774,8 +825,15 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                          + '\n'.join(arms) + f'\n            endcase end\n'
                          f'        wire signed [{wy - 1}:0] cmp = cma * cmb;')
     computed = mul_decls + computed + mul_logic
-    N = index(max([o[2] for o in ops] + [o[3] for o in ops] + list(depth.values())
+    N = index(max([o[2] for o in ops] + [o[3] for o in ops]
+                  + [depth[n] for n, how in layout.items() if how == 'vector']
                   + list(rb_depth.values()) + list(cb_depth.values()) + [V + 1]))
+    D_BITS = index(max(o[7] for o in ops) + 1)
+    has_rand = bool(active_rand) or bool(stream and stream['rand'])
+    has_argmax = any(kind == 'argmax' for kind, _, _ in active)
+    need_i4 = U > 1 or (stream is not None and RD == 2)
+    need_i3 = RD == 2 or (stream is not None)
+    need_j2 = RD == 2 or has_argmax
 
     memories, reads, wires, packs, tables, fixed, wslots, cases, results = [], [], [], [], [], [], [], [], []
     emitted_roms = set()
@@ -783,8 +841,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     if mats:
         if tiny:
             memories.append(rom_func('mat', mat_data, M))
-            memories.append(f'    reg [{mat_w - 1}:0] mat_q, mat_d;')
-            reads.append(f'        mat_q <= rom_mat(k[{index(mat_rows) - 1}:0]); mat_d <= mat_q;')
+            memories.append(f'    reg [{mat_w - 1}:0] mat_d;')
+            reads.append(f'        mat_d <= rom_mat(k[{index(mat_rows) - 1}:0]);')
         elif mat_split is not None:
             m_half, m_rem = mat_split
             kb0, kb1 = index(m_half), index(m_rem)
@@ -823,8 +881,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         if tiny:
             memories.append(rom_func(n, const[n], w))
             emitted_roms.add(n)
-            memories.append(f'    reg [{V * w - 1}:0] q_{n}, d_{n};')
-            reads.append(f'        q_{n} <= rom_{n}(k[{index(depth[n]) - 1}:0]); d_{n} <= q_{n};')
+            memories.append(f'    reg [{V * w - 1}:0] d_{n};')
+            reads.append(f'        d_{n} <= rom_{n}(k[{index(depth[n]) - 1}:0]);')
         else:
             memories.append(f'    reg [{V * w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
@@ -848,8 +906,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             addr_expr = f'a[{ab - 1}:0]'
         if tiny:
             memories.append(rom_func(f'c{b}', bdata, bw))
-            memories.append(f'    reg [{V * bw - 1}:0] q_c{b}, d_c{b};')
-            reads.append(f'        q_c{b} <= rom_c{b}({addr_expr}); d_c{b} <= q_c{b};')
+            memories.append(f'    reg [{V * bw - 1}:0] d_c{b};')
+            reads.append(f'        d_c{b} <= rom_c{b}({addr_expr});')
         else:
             hname = f'0_c{b}.hex'
             cb_hex[hname] = (bdata, bw)
@@ -866,16 +924,17 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 emitted_roms.add(cn)
         s_ib = index(stream['N'])
         s_tw = width[stream['target']]
+        s_i = f'i{RD + 2}'
         s_exprs = [f"    wire signed [{width[stream['mat_y']] - 1}:0] s_{stream['mat_y']} = $signed(outs_w[{width[stream['mat_y']] - 1}:0]);"]
         for cn in stream['const_vecs']:
             cw = width[cn]
             cab = index(len(m.const[cn]))
-            s_exprs.append(f"    wire signed [{cw - 1}:0] s_{cn} = $signed(rom_{cn}(i4[{cab - 1}:0]));")
+            s_exprs.append(f"    wire signed [{cw - 1}:0] s_{cn} = $signed(rom_{cn}({s_i}[{cab - 1}:0]));")
         if stream['rand']:
             rn, rb = stream['rand']
             rw = width[rn]
             s_exprs.append(f"    wire signed [{rw - 1}:0] s_{rn} = $signed({{{rw - rb}'d0, g1[31:{32 - rb}]}});")
-            stream_g_update = f'        if (put[4] && op == {stream_op}) g <= g1;\n'
+            stream_g_update = f'        if (put[{RD + 2}] && op == {stream_op}) g <= g1;\n'
         for y, uop, uargs in stream['ops']:
             yw = width[y]
             if uop == 'take':
@@ -899,8 +958,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             + f'    wire s_better = (s_idx == 0) || (s_val > s_best);\n'
             + f'    wire [{s_ib - 1}:0] s_win = s_better ? s_idx : s_ix;\n'
             + f'    always @(posedge clk) begin\n'
-            + f'        if (put[4] && op == {stream_op}) begin s_val <= s_{stream["target"]}; s_idx <= i4[{s_ib - 1}:0]; end\n'
-            + f'        if (put[5] && op == {stream_op}) begin s_best <= s_better ? s_val : s_best; s_ix <= s_win; end\n'
+            + f'        if (put[{RD + 2}] && op == {stream_op}) begin s_val <= s_{stream["target"]}; s_idx <= {s_i}[{s_ib - 1}:0]; end\n'
+            + f'        if (put[{RD + 3}] && op == {stream_op}) begin s_best <= s_better ? s_val : s_best; s_ix <= s_win; end\n'
             + f'    end\n'
         )
     in_block = ''
@@ -1011,9 +1070,93 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     if has_multi_rbank:
         bank_base_decls.append(f'    reg [{N - 1}:0] wbase;')
         bank_base_zeros.append('wbase <= 0;')
+    slot_depths = {}
+    for n, s in slot.items():
+        slot_depths.setdefault(s, set()).add(depth[n])
+    sr_decls = []
     for b, members in enumerate(rbanks):
         bw, bd, ab = rb_width[b], rb_depth[b], index(rb_depth[b])
         mset = set(members)
+        has_mat = any(slot[y] in mset for y in stored)
+        has_stream = stream is not None and slot[stream['choice']] in mset
+        writers_list = [i for i, o in enumerate(ops)
+                        if o[1] in slot and slot[o[1]] in mset and i != stored.get(o[1]) and i != stream_op]
+        readers_list = [first + idx for idx, (_, _, r) in enumerate(active)
+                        if any(n in slot and slot[n] in mset for n in r)]
+        ip_ops = [i for i in writers_list if i in readers_list]
+        non_ip_writers = [i for i in writers_list if i not in readers_list]
+        # For --tiny sequential RAMs (L=1, V=1), support both uniform depth D and
+        # sub-length vectors d <= D (written at tail, read/rotated from tap D - d).
+        op_read_depth = {}
+        for idx, (_, _, r) in enumerate(active):
+            ds = {depth[n] for n in r if n in slot and slot[n] in mset}
+            if len(ds) == 1:
+                op_read_depth[first + idx] = next(iter(ds))
+            elif len(ds) > 1:
+                op_read_depth[first + idx] = -1  # conflict: two different depths in same op
+        ip_lags = {RD + ops[i][7] for i in ip_ops}
+        ip_ok = all(
+            op_read_depth.get(i) == bd and (RD + ops[i][7]) in (1, 2) and bd > RD + ops[i][7]
+            for i in ip_ops
+        )
+        is_sr = (
+            tiny and L == 1 and V == 1 and len(members) == 1 and bd > 1
+            and b != in_bank and not has_stream
+            and all(op_read_depth.get(i, -1) > 0 for i in readers_list)
+            and len(ip_lags) <= 1 and ip_ok
+        )
+        if is_sr:
+            memories.append(f'    reg [{bw - 1}:0] m_r{b} [0:{bd - 1}], d_r{b};')
+            distinct_rds = sorted({op_read_depth[i] for i in readers_list}) if readers_list else [bd]
+            if len(distinct_rds) == 1:
+                tap_expr = f'm_r{b}[{bd - distinct_rds[0]}]'
+            else:
+                tap_arms = []
+                for rd_len in distinct_rds[1:]:
+                    ops_for_len = ' || '.join(f'op == {i}' for i in readers_list if op_read_depth[i] == rd_len)
+                    tap_arms.append(f'({ops_for_len}) ? m_r{b}[{bd - rd_len}] : ')
+                tap_expr = ''.join(tap_arms) + f'm_r{b}[{bd - distinct_rds[0]}]'
+            sr_decls.append(f'    wire [{bw - 1}:0] sr_hd_{b} = {tap_expr};')
+            reads.append(f'        d_r{b} <= sr_hd_{b};')
+            if writers_list:
+                sr_decls.append(f'    wire [{bw - 1}:0] r_r{b};')
+                packs.append(f'        assign r_r{b} = r[{bw - 1}:0];')
+            r_cond = ' || '.join(f'op == {i}' for i in readers_list)
+            sr_r = f'run && ({r_cond})' if r_cond else '1\'b0'
+            mat_we_cond, mat_wval = '1\'b0', f"{bw}'d0"
+            if has_mat:
+                if ep_pipe == 2:
+                    mat_we_cond = f'e1_v && e1_dest == {bid[b]}'
+                    mat_wval = f'e2_out[{bw - 1}:0]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{EW - 1}]}}}}, e2_out[{EW - 1}:0]}}'
+                elif ep_pipe == 1:
+                    mat_we_cond = f'left != 0 && dest == {bid[b]}'
+                    mat_wval = f'e2_out[{bw - 1}:0]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{EW - 1}]}}}}, e2_out[{EW - 1}:0]}}'
+                else:
+                    mat_we_cond = f'left != 0 && dest == {bid[b]}'
+                    mat_wval = f'outs_w[{bw - 1}:0]' if bw <= A else f"{{{bw - A}'d0, outs_w[{A - 1}:0]}}"
+            non_ip_cond = ' || '.join(f'op == {i}' for i in non_ip_writers)
+            sr_nw = f'put[{RD} + deep] && ({non_ip_cond})' if non_ip_cond else '1\'b0'
+            sr_decls.append(f'    wire sr_r_{b} = {sr_r};')
+            sr_decls.append(f'    wire sr_mw_{b} = {mat_we_cond};')
+            sr_decls.append(f'    wire sr_nw_{b} = {sr_nw};')
+            sr_decls.append(f'    wire sr_sh_{b} = sr_r_{b} || sr_mw_{b} || sr_nw_{b};')
+            sr_decls.append(f'    wire [{bw - 1}:0] sr_in_{b} = sr_mw_{b} ? {mat_wval} : (sr_nw_{b} ? {"r_r" + str(b) if non_ip_writers else f"{bw}\x27d0"} : sr_hd_{b});')
+            shift_lines = [
+                f'        if (sr_sh_{b}) begin',
+                f'            for (sr_k = 0; sr_k < {bd - 1}; sr_k = sr_k + 1) m_r{b}[sr_k] <= m_r{b}[sr_k + 1];',
+                f'            m_r{b}[{bd - 1}] <= sr_in_{b};',
+                f'        end',
+            ]
+            if ip_ops:
+                ip_cond = ' || '.join(f'op == {i}' for i in ip_ops)
+                lg = next(iter(ip_lags))
+                sr_decls.append(f'    wire sr_ip_{b} = put[{RD} + deep] && ({ip_cond});')
+                if lg == 1:
+                    shift_lines.append(f'        if (sr_ip_{b}) begin if (sr_r_{b}) m_r{b}[{bd - 2}] <= r_r{b}; else m_r{b}[{bd - 1}] <= r_r{b}; end')
+                else:
+                    shift_lines.append(f'        if (sr_ip_{b}) begin if (sr_r_{b}) m_r{b}[{bd - 3}] <= r_r{b}; else if (v[1]) m_r{b}[{bd - 2}] <= r_r{b}; else m_r{b}[{bd - 1}] <= r_r{b}; end')
+            reads.extend(shift_lines)
+            continue
         if len(members) > 1:
             bank_base_decls.append(f'    reg [{ab - 1}:0] rrb_{b};')
             bank_base_zeros.append(f'rrb_{b} <= 0;')
@@ -1024,17 +1167,22 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             addr_expr = f'rrb_{b} + a[{ab - 1}:0]'
         else:
             addr_expr = f'a[{ab - 1}:0]'
-        memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], q_r{b}, d_r{b};')
-        reads.append(f'        q_r{b} <= m_r{b}[{addr_expr}]; d_r{b} <= q_r{b};')
-        has_mat = any(slot[y] in mset for y in stored)
-        has_stream = stream is not None and slot[stream['choice']] in mset
-        writers = ' || '.join(f'op == {i}' for i, o in enumerate(ops)
-                              if o[1] in slot and slot[o[1]] in mset and i != stored.get(o[1]) and i != stream_op)
+        if tiny:
+            memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], d_r{b};')
+            reads.append(f'        d_r{b} <= m_r{b}[{addr_expr}];')
+        else:
+            memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], q_r{b}, d_r{b};')
+            reads.append(f'        q_r{b} <= m_r{b}[{addr_expr}]; d_r{b} <= q_r{b};')
+        writers = ' || '.join(f'op == {i}' for i in writers_list)
         if has_mat:
-            if has_ep:
+            if ep_pipe == 2:
                 elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
                 packed = ', '.join(elem(p) for p in reversed(range(V)))
                 reads.append(f'        if (e1_v && e1_dest == {bid[b]}) m_r{b}[e1_oa[{ab - 1}:0]] <= {{{packed}}};')
+            elif ep_pipe == 1:
+                elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
+                packed = ', '.join(elem(p) for p in reversed(range(V)))
+                reads.append(f'        if (left != 0 && dest == {bid[b]}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
             else:
                 elem = lambda p: f'outs_w[{p * A} +: {bw}]' if bw <= A else f"{{{bw - A}'d0, outs_w[{p * A} +: {A}]}}"
                 packed = ', '.join(elem(p) for p in reversed(range(V)))
@@ -1045,10 +1193,10 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             pad = f"{bw - s_ib}'d0, " if bw > s_ib else ''
             val_expr = f'{{{pad}s_win}}' if bw > s_ib else f's_win[{bw - 1}:0]'
             st_off = s_off[slot[stream['choice']]]
-            reads.append(f'        {prefix}if (put[5] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
+            reads.append(f'        {prefix}if (put[{RD + 3}] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
         if writers:
             prefix = 'else ' if (has_mat or has_stream) else ''
-            reads.append(f'        {prefix}if (put[2 + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
+            reads.append(f'        {prefix}if (put[{RD} + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
             wires.append(f'    wire [{V * bw - 1}:0] r_r{b};')
             packs.append(f'        assign r_r{b}[p*{bw} +: {bw}] = r[{bw - 1}:0];')
         if b == in_bank:
@@ -1057,7 +1205,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 reads.append(f'        {prefix}if (in_take) begin {" ".join(sin_writes)} end')
             else:
                 reads.append(f'        {prefix}if (in_we) m_r{b}[in_wa] <= in_word;')
-    T = 2 + max(o[7] for o in ops)  # the stage of the latest result
+    T = RD + max(o[7] for o in ops)  # the stage of the latest result
     for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
         extra = (' '.join(op_rbase[i]) + ' ') if i in op_rbase else ''
         if has_ep and y in mat_ep and i == stored.get(y):
@@ -1067,20 +1215,23 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 ep_bits.append(f"op_ep_hm <= 1; op_ep_mb <= {EPM_K}'d{ep_mul_off[y]};")
             if ep['add'] is not None:
                 ep_bits.append(f"op_ep_ha <= 1; op_ep_ab <= {EPA_K}'d{ep_add_off[y]};")
-            if ep['shr']:
-                ep_bits.append(f"op_ep_shr <= 5'd{min(ep['shr'], 31)};")
-            if ep['clamp'] is not None:
-                lo_raw, hi_raw = ep['clamp']
-                r0, r1 = m.range[ep['nodes'][-2]]
-                lo_c, hi_c = max(lo_raw, r0), min(hi_raw, r1)
-                ep_bits.append(
-                    f"op_ep_hc <= 1; op_ep_lo <= {EW}'sh{lo_c & ((1 << EW) - 1):x}; "
-                    f"op_ep_hi <= {EW}'sh{hi_c & ((1 << EW) - 1):x};"
-                )
+            if len(ep_pshr_vals) > 1:
+                ep_bits.append(f"op_ep_ps <= {EP_PS_B}'d{ep_pshr_vals.index(ep['pre_shr'])};")
+            if len(ep_shr_vals) > 1:
+                ep_bits.append(f"op_ep_sh <= {EP_SH_B}'d{ep_shr_vals.index(ep['shr'])};")
+            if ep['cl_idx']:
+                ep_bits.append(f"op_ep_cl <= {EP_CL_B}'d{ep['cl_idx']};")
+            extra += ' '.join(ep_bits) + (' ' if ep_bits else '')
+        elif has_ep and i in stored.values():
+            ep_bits = []
+            if len(ep_pshr_vals) > 1 and ep_pshr_vals[0] != 0:
+                ep_bits.append(f"op_ep_ps <= {EP_PS_B}'d{ep_pshr_vals.index(0)};")
+            if len(ep_shr_vals) > 1 and ep_shr_vals[0] != 0:
+                ep_bits.append(f"op_ep_sh <= {EP_SH_B}'d{ep_shr_vals.index(0)};")
             extra += ' '.join(ep_bits) + (' ' if ep_bits else '')
         fixed.append(f"            {i}: begin imax <= {N}'d{rows - 1}; jmax <= {N}'d{cols - 1}; "
                      + ('' if end is None else f"jend <= {N}'d{end}; mat <= 1; ")
-                     + (f"deep <= {N}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
+                     + (f"deep <= {D_BITS}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
                      + extra + f'end  // {comment}')
         if y in slot:
             wb_asgn = f" wbase <= {N}'d{s_off[slot[y]]};" if (has_multi_rbank and s_off[slot[y]]) else ''
@@ -1122,7 +1273,34 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         ta3_arg = ' ta3,' if M == 3 else ''
         bt3x_decl = f'    reg signed [{A - 1}:0] bt3x;\n' if M == 3 else ''
         bt3x_assign = ' bt3x <= ta3;' if M == 3 else ''
-        bank_module = f'''(* keep_hierarchy *)
+        if S == 1:
+            bank_module = f'''(* keep_hierarchy *)
+module permacast_bank (
+    input clk, rst, zero2, keep2, v2, put2, shift_next,
+    input signed [{A - 1}:0] ta,
+{ta3_port}    input [{B * M - 1}:0] bw3,
+    input [{B * A - 1}:0] shift_in,
+    output [{B * A - 1}:0] b_outs
+);
+    reg signed [{A - 1}:0] bt3;
+{bt3x_decl}    reg bzero3, bkeep3, bv3;
+    reg [{B * A - 1}:0] b_accs;
+    wire [{B * A - 1}:0] b_sums, b_full = bkeep3 ? b_accs : b_sums;
+    assign b_outs = b_accs;
+    genvar p;
+    generate for (p = 0; p < {B}; p = p + 1) begin : mac
+        wire [{M - 1}:0] w = bw3[p*{M} +: {M}];
+{mac_body}
+    end endgenerate
+    always @(posedge clk) begin
+        bt3 <= ta;{bt3x_assign}
+        bzero3 <= zero2; bkeep3 <= keep2; bv3 <= v2;
+        if (bv3) b_accs <= b_full;
+        if (rst) bv3 <= 0;
+    end
+endmodule'''
+        else:
+            bank_module = f'''(* keep_hierarchy *)
 module permacast_bank (
     input clk, rst, zero2, keep2, v2, put2, shift_next,
     input signed [{A - 1}:0] ta,
@@ -1149,9 +1327,9 @@ module permacast_bank (
     end
 endmodule'''
         bank_inst = f'''    wire signed [{A - 1}:0] ta = t;
-{ta3_wire}    wire zero2 = j2 == 0, keep2 = j2 > jend;
-    wire v2 = 3 <= 2 + deep && v[2], put2 = v2 && put[2] && mat;
-    wire shift_next = {"(put[3] && mat) ? 1'b1 : (left > 1)" if S > 1 else "1'b0"};
+{ta3_wire}    wire zero2 = j{RD} == 0, keep2 = j{RD} > jend;
+    wire v2 = {RD + 1} <= {RD} + deep && v[{RD}], put2 = v2 && put[{RD}] && mat;
+    wire shift_next = {"(put[" + str(RD + 1) + "] && mat) ? 1'b1 : (left > 1)" if S > 1 else "1'b0"};
     genvar b, p;
     generate for (b = 0; b < {G}; b = b + 1) begin : bank
         permacast_bank u (
@@ -1160,7 +1338,7 @@ endmodule'''
             outs_next[b*{B * A} +: {B * A}], outs_w[b*{B * A} +: {B * A}]
         );
     end endgenerate'''
-        mat_put_s, mat_i_s = 3, 'i3'
+        mat_put_s, mat_i_s = RD + 1, f'i{RD + 1}'
         tu_decl, tu_zero = '', ''
     else:
         # U > 1: K-unrolled bank with shared 3x operands, sign-magnitude + absorbed
@@ -1288,74 +1466,162 @@ endmodule'''
     # come last. Each entrant carries the index of its element, and whether it
     # is from the first word.
     IX, MIN, rounds = N + lv, f"{W}'sh{1 << W - 1:x}", []
-    for p in range(V):
-        value = f"v[2] || {p} <= tail3 ? $signed(u3[{p * W} +: {W}]) : {MIN}" if p else f'u3[{W - 1}:0]'
-        rounds.append(f'    wire signed [{W - 1}:0] max{p} = {value};\n'
-                      f'    wire [{IX - 1}:0] at{p} = j3 * {V} + {p};\n'
-                      f'    wire first{p} = zero3;')
-    entrants = list(range(V))
-    while len(entrants) > 1:
-        pairs, entrants = entrants, []
-        for a, b in zip(pairs[::2], pairs[1::2]):
-            n = len(rounds)
-            rounds.append(f'    reg signed [{W - 1}:0] max{n}; reg [{IX - 1}:0] at{n}; reg first{n};\n'
-                          f'    always @(posedge clk) {{max{n}, at{n}, first{n}}} <= '
-                          f'max{b} > max{a} ? {{max{b}, at{b}, first{b}}} : {{max{a}, at{a}, first{a}}};')
-            entrants.append(n)
-    assert entrants == [2 * V - 2]  # the winner, as argmax expects
+    if has_argmax:
+        for p in range(V):
+            value = f"v[{RD}] || {p} <= tail3 ? $signed(u3[{p * W} +: {W}]) : {MIN}" if p else f'u3[{W - 1}:0]'
+            rounds.append(f'    wire signed [{W - 1}:0] max{p} = {value};\n'
+                          f'    wire [{IX - 1}:0] at{p} = j{RD + 1} * {V} + {p};\n'
+                          f'    wire first{p} = zero3;')
+        entrants = list(range(V))
+        while len(entrants) > 1:
+            pairs, entrants = entrants, []
+            for a, b in zip(pairs[::2], pairs[1::2]):
+                n = len(rounds)
+                rounds.append(f'    reg signed [{W - 1}:0] max{n}; reg [{IX - 1}:0] at{n}; reg first{n};\n'
+                              f'    always @(posedge clk) {{max{n}, at{n}, first{n}}} <= '
+                              f'max{b} > max{a} ? {{max{b}, at{b}, first{b}}} : {{max{a}, at{a}, first{a}}};')
+                entrants.append(n)
+        assert entrants == [2 * V - 2]  # the winner, as argmax expects
     put_mat_expr = f"put[{mat_put_s}] && mat{'' if stream_op is None else f' && op != {stream_op}'}"
     ep_decls, ep_op_zeros, ep_store_block = '', '', ''
     if has_ep:
         if ep_mul_data is not None:
-            memories.append(f'    reg [{V * EM - 1}:0] ep_mul_m [0:{ep_mul_rows - 1}], ep_mul_q;')
-            memories.append('    initial $readmemh("0_ep_mul.hex", ep_mul_m);')
+            if tiny:
+                memories.append(rom_func('ep_mul', ep_mul_data, EM))
+                memories.append(f'    reg [{V * EM - 1}:0] ep_mul_q;')
+            else:
+                memories.append(f'    reg [{V * EM - 1}:0] ep_mul_m [0:{ep_mul_rows - 1}], ep_mul_q;')
+                memories.append('    initial $readmemh("0_ep_mul.hex", ep_mul_m);')
         if ep_add_data is not None:
-            memories.append(f'    reg [{V * EA - 1}:0] ep_add_m [0:{ep_add_rows - 1}], ep_add_q;')
-            memories.append('    initial $readmemh("0_ep_add.hex", ep_add_m);')
-        ep_decl_lines = [
-            f'    reg op_ep_hm, op_ep_ha, op_ep_hc, ep_hm, ep_ha, ep_hc, e1_v, e1_ha, e1_hc;',
-            f'    reg [4:0] op_ep_shr, ep_shr, e1_shr;',
-            f'    reg signed [{EW - 1}:0] op_ep_lo, op_ep_hi, ep_lo, ep_hi, e1_lo, e1_hi;',
-            f'    reg [{N - 1}:0] e1_oa;',
-            f'    reg [{S_BITS - 1}:0] e1_dest;',
-            f'    wire [{V * EW - 1}:0] e2_out;',
-        ]
-        ep_zero_parts = ['op_ep_hm <= 0; op_ep_ha <= 0; op_ep_hc <= 0; op_ep_shr <= 0; op_ep_lo <= 0; op_ep_hi <= 0;']
+            if tiny:
+                memories.append(rom_func('ep_add', ep_add_data, EA))
+                memories.append(f'    reg [{V * EA - 1}:0] ep_add_q;')
+            else:
+                memories.append(f'    reg [{V * EA - 1}:0] ep_add_m [0:{ep_add_rows - 1}], ep_add_q;')
+                memories.append('    initial $readmemh("0_ep_add.hex", ep_add_m);')
+        two_st = (ep_pipe == 2)
+        ep_decl_lines = [f'    wire [{V * EW - 1}:0] e2_out;']
+        if share_tiny_mul:
+            ep_decl_lines.append(f'    wire signed [{EW - 1}:0] ep_shared_p;')
+        ep_zero_parts, ep_put_parts, ep_e1_parts = [], [], []
+        if ep_mul_data is not None:
+            ep_decl_lines.append('    reg op_ep_hm, ep_hm;')
+            ep_zero_parts.append('op_ep_hm <= 0;')
+            ep_put_parts.append('ep_hm <= op_ep_hm;')
+        if ep_add_data is not None:
+            ep_decl_lines.append('    reg op_ep_ha, ep_ha' + (', e1_ha;' if two_st else ';'))
+            ep_zero_parts.append('op_ep_ha <= 0;')
+            ep_put_parts.append('ep_ha <= op_ep_ha;')
+            if two_st:
+                ep_e1_parts.append('e1_ha <= ep_ha;')
+        if len(ep_pshr_vals) > 1:
+            ep_decl_lines.append(f'    reg [{EP_PS_B - 1}:0] op_ep_ps, ep_ps' + (', e1_ps;' if two_st else ';'))
+            ep_zero_parts.append('op_ep_ps <= 0;')
+            ep_put_parts.append('ep_ps <= op_ep_ps;')
+            if two_st:
+                ep_e1_parts.append('e1_ps <= ep_ps;')
+        if len(ep_shr_vals) > 1:
+            ep_decl_lines.append(f'    reg [{EP_SH_B - 1}:0] op_ep_sh, ep_sh' + (', e1_sh;' if two_st else ';'))
+            ep_zero_parts.append('op_ep_sh <= 0;')
+            ep_put_parts.append('ep_sh <= op_ep_sh;')
+            if two_st:
+                ep_e1_parts.append('e1_sh <= ep_sh;')
+        if ep_clamp_pairs:
+            ep_decl_lines.append(f'    reg [{EP_CL_B - 1}:0] op_ep_cl, ep_cl' + (', e1_cl;' if two_st else ';'))
+            ep_zero_parts.append('op_ep_cl <= 0;')
+            ep_put_parts.append('ep_cl <= op_ep_cl;')
+            if two_st:
+                ep_e1_parts.append('e1_cl <= ep_cl;')
+        if two_st:
+            ep_decl_lines.append(f'    reg e1_v;\n    reg [{N - 1}:0] e1_oa;\n    reg [{S_BITS - 1}:0] e1_dest;')
         ep_rom_wires, ep_rom_put, ep_rom_adv, ep_rom_rd = [], [], [], []
         if ep_mul_data is not None:
             ep_decl_lines.append(f'    reg [{EPM_K - 1}:0] op_ep_mb' + (', ep_ma;' if S > 1 else ';'))
             ep_zero_parts.append('op_ep_mb <= 0;')
             ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_start = op_ep_mb + ({mat_i_s} * {S});')
+            rd_m = lambda addr: f'rom_ep_mul({addr})' if tiny else f'ep_mul_m[{addr}]'
             if S > 1:
                 ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_raddr = put_mat ? ep_m_start : ep_ma;')
                 ep_rom_put.append('ep_ma <= ep_m_start + 1;')
                 ep_rom_adv.append('ep_ma <= ep_ma + 1;')
-                ep_rom_rd.append('        if ((put_mat && op_ep_hm) || (left > 1 && ep_hm)) ep_mul_q <= ep_mul_m[ep_m_raddr];')
+                ep_rom_rd.append(f'        if ((put_mat && op_ep_hm) || (left > 1 && ep_hm)) ep_mul_q <= {rd_m("ep_m_raddr")};')
             else:
-                ep_rom_rd.append('        if (put_mat && op_ep_hm) ep_mul_q <= ep_mul_m[ep_m_start];')
+                ep_rom_rd.append(f'        if (put_mat && op_ep_hm) ep_mul_q <= {rd_m("ep_m_start")};')
         if ep_add_data is not None:
             ep_decl_lines.append(f'    reg [{EPA_K - 1}:0] op_ep_ab' + (', ep_aa;' if S > 1 else ';'))
             ep_zero_parts.append('op_ep_ab <= 0;')
             ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_start = op_ep_ab + ({mat_i_s} * {S});')
+            rd_a = lambda addr: f'rom_ep_add({addr})' if tiny else f'ep_add_m[{addr}]'
             if S > 1:
                 ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_raddr = put_mat ? ep_a_start : ep_aa;')
                 ep_rom_put.append('ep_aa <= ep_a_start + 1;')
                 ep_rom_adv.append('ep_aa <= ep_aa + 1;')
-                ep_rom_rd.append('        if ((put_mat && op_ep_ha) || (left > 1 && ep_ha)) ep_add_q <= ep_add_m[ep_a_raddr];')
+                ep_rom_rd.append(f'        if ((put_mat && op_ep_ha) || (left > 1 && ep_ha)) ep_add_q <= {rd_a("ep_a_raddr")};')
             else:
-                ep_rom_rd.append('        if (put_mat && op_ep_ha) ep_add_q <= ep_add_m[ep_a_start];')
+                ep_rom_rd.append(f'        if (put_mat && op_ep_ha) ep_add_q <= {rd_a("ep_a_start")};')
         ep_decls = '\n'.join(ep_decl_lines) + '\n'
-        ep_op_zeros = ' ' + ' '.join(ep_zero_parts)
-        mul_stage = (
-            f'        wire signed [{EM - 1}:0] ep_mval = $signed(ep_mul_q[p*{EM} +: {EM}]);\n'
-            f'        wire signed [{EW - 1}:0] ep_mul_p = ep_in * ep_mval;\n'
-            f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
-            if ep_mul_data is not None else f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
-        )
-        mul_assign = 'ep_hm ? ep_mul_p : ep_in_ext' if ep_mul_data is not None else 'ep_in_ext'
-        add_decl = f'        reg signed [{EA - 1}:0] e1_add;\n' if ep_add_data is not None else ''
-        add_latch = f' e1_add <= $signed(ep_add_q[p*{EA} +: {EA}]);' if ep_add_data is not None else ''
-        add_expr = f"e1_prod + (e1_ha ? e1_add : {EW}'sd0)" if ep_add_data is not None else 'e1_prod'
+        ep_op_zeros = (' ' + ' '.join(ep_zero_parts)) if ep_zero_parts else ''
+
+        def _shr_block(out_nm, in_nm, vals, sel_nm):
+            if vals == [0]:
+                return f'        wire signed [{EW - 1}:0] {out_nm} = {in_nm};\n'
+            if len(vals) == 1:
+                return f'        wire signed [{EW - 1}:0] {out_nm} = {in_nm} >>> {vals[0]};\n'
+            arms = ' '.join(f"{index(len(vals))}'d{k}: {out_nm} = {in_nm} >>> {sv};" for k, sv in enumerate(vals))
+            return f'        reg signed [{EW - 1}:0] {out_nm};\n        always @* case ({sel_nm}) {arms} default: {out_nm} = {in_nm}; endcase\n'
+
+        def _clamp_block(out_nm, in_nm, pairs, sel_nm):
+            if not pairs:
+                return f'        wire signed [{EW - 1}:0] {out_nm} = {in_nm};\n'
+            arms = []
+            for k, (lo_v, hi_v) in enumerate(pairs, 1):
+                lo_s = f"{EW}'sh{lo_v & ((1 << EW) - 1):x}"
+                hi_s = f"{EW}'sh{hi_v & ((1 << EW) - 1):x}"
+                arms.append(f"{EP_CL_B}'d{k}: {out_nm} = {in_nm} < {lo_s} ? {lo_s} : {in_nm} > {hi_s} ? {hi_s} : {in_nm};")
+            return f'        reg signed [{EW - 1}:0] {out_nm};\n        always @* case ({sel_nm}) {" ".join(arms)} default: {out_nm} = {in_nm}; endcase\n'
+
+        ha_s = 'e1_ha' if two_st else 'ep_ha'
+        ps_s = 'e1_ps' if two_st else 'ep_ps'
+        sh_s = 'e1_sh' if two_st else 'ep_sh'
+        cl_s = 'e1_cl' if two_st else 'ep_cl'
+        if two_st:
+            if share_tiny_mul:
+                mul_stage = f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
+                mul_assign = 'ep_hm ? ep_shared_p : ep_in_ext'
+            else:
+                mul_stage = (
+                    f'        wire signed [{EM - 1}:0] ep_mval = $signed(ep_mul_q[p*{EM} +: {EM}]);\n'
+                    f'        wire signed [{EW - 1}:0] ep_mul_p = ep_in * ep_mval;\n'
+                    f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
+                    if ep_mul_data is not None else f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
+                )
+                mul_assign = 'ep_hm ? ep_mul_p : ep_in_ext' if ep_mul_data is not None else 'ep_in_ext'
+            add_decl = f'        reg signed [{EA - 1}:0] e1_add;\n' if ep_add_data is not None else ''
+            add_latch = f' e1_add <= $signed(ep_add_q[p*{EA} +: {EA}]);' if ep_add_data is not None else ''
+            e1_gen = (
+                mul_stage
+                + f'        reg signed [{EW - 1}:0] e1_prod;\n'
+                + add_decl
+                + f'        always @(posedge clk) if (left != 0) begin e1_prod <= {mul_assign};{add_latch} end\n'
+            )
+            e2_src, add_val = 'e1_prod', 'e1_add'
+            e1_ctrl = (
+                '        e1_v <= left != 0;\n'
+                '        if (left != 0) begin\n'
+                f'            e1_oa <= oa; e1_dest <= dest;{" " + " ".join(ep_e1_parts) if ep_e1_parts else ""}\n'
+                '        end\n'
+                '        if (rst) begin left <= 0; e1_v <= 0; end\n'
+            )
+        else:
+            e1_gen = f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
+            if ep_add_data is not None:
+                e1_gen += f'        wire signed [{EA - 1}:0] ep_aval = $signed(ep_add_q[p*{EA} +: {EA}]);\n'
+            e2_src, add_val = 'ep_in_ext', 'ep_aval'
+            e1_ctrl = '        if (rst) left <= 0;\n'
+        pre_blk = _shr_block('e2_pre', e2_src, ep_pshr_vals, ps_s)
+        add_expr = f"e2_pre + ({ha_s} ? {add_val} : {EW}'sd0)" if ep_add_data is not None else 'e2_pre'
+        post_blk = _shr_block('e2_sh', 'e2_sum', ep_shr_vals, sh_s)
+        cl_blk = _clamp_block('e2_res', 'e2_sh', ep_clamp_pairs, cl_s)
         ep_store_block = (
             f'    wire put_mat = {put_mat_expr};\n'
             + ('\n'.join(ep_rom_wires) + '\n' if ep_rom_wires else '')
@@ -1363,28 +1629,20 @@ endmodule'''
             + '        if (left != 0) begin oa <= oa + 1; left <= left - 1; end\n'
             + '        if (put_mat) begin\n'
             + f"            oa <= {'wbase + ' if has_multi_rbank else ''}{mat_i_s} * {S}; left <= {S}; dest <= wslot;\n"
-            + '            ep_hm <= op_ep_hm; ep_ha <= op_ep_ha; ep_hc <= op_ep_hc;\n'
-            + '            ep_shr <= op_ep_shr; ep_lo <= op_ep_lo; ep_hi <= op_ep_hi;\n'
+            + (f'            {" ".join(ep_put_parts)}\n' if ep_put_parts else '')
             + (f'            {" ".join(ep_rom_put)}\n' if ep_rom_put else '')
             + '        end'
             + (f' else if (left > 1) begin {" ".join(ep_rom_adv)} end\n' if ep_rom_adv else '\n')
             + ('\n'.join(ep_rom_rd) + '\n' if ep_rom_rd else '')
-            + '        e1_v <= left != 0;\n'
-            + '        if (left != 0) begin\n'
-            + '            e1_oa <= oa; e1_dest <= dest;\n'
-            + '            e1_ha <= ep_ha; e1_hc <= ep_hc; e1_shr <= ep_shr; e1_lo <= ep_lo; e1_hi <= ep_hi;\n'
-            + '        end\n'
-            + '        if (rst) begin left <= 0; e1_v <= 0; end\n'
+            + e1_ctrl
             + '    end\n'
             + f'    generate for (p = 0; p < {V}; p = p + 1) begin : ep\n'
             + f'        wire signed [{A - 1}:0] ep_in = $signed(outs_w[p*{A} +: {A}]);\n'
-            + mul_stage
-            + f'        reg signed [{EW - 1}:0] e1_prod;\n'
-            + add_decl
-            + f'        always @(posedge clk) if (left != 0) begin e1_prod <= {mul_assign};{add_latch} end\n'
+            + e1_gen
+            + pre_blk
             + f'        wire signed [{EW - 1}:0] e2_sum = {add_expr};\n'
-            + f'        wire signed [{EW - 1}:0] e2_sh = e2_sum >>> e1_shr;\n'
-            + f'        wire signed [{EW - 1}:0] e2_res = e1_hc ? (e2_sh < e1_lo ? e1_lo : e2_sh > e1_hi ? e1_hi : e2_sh) : e2_sh;\n'
+            + post_blk
+            + cl_blk
             + f'        assign e2_out[p*{EW} +: {EW}] = e2_res;\n'
             + '    end endgenerate'
         )
@@ -1396,8 +1654,33 @@ endmodule'''
             '        if (rst) left <= 0;\n'
             '    end'
         )
-    store_wbusy_expr = '(left != 0 && dest == wslot) || (e1_v && e1_dest == wslot)' if has_ep else 'left != 0 && dest == wslot'
-    ready_drain_expr = 'left == 0 && !e1_v' if has_ep else 'left == 0'
+    store_wbusy_expr = (
+        '(left != 0) || (e1_v && e1_dest == wslot)' if share_tiny_mul else
+        '(left != 0 && dest == wslot) || (e1_v && e1_dest == wslot)' if ep_pipe == 2 else
+        'left != 0 && dest == wslot'
+    )
+    ready_drain_expr = 'left == 0 && !e1_v' if ep_pipe == 2 else 'left == 0'
+    rand_block = ''
+    if has_rand:
+        rand_block = (
+            '    reg [31:0] g;\n'
+            '    function [31:0] xorshift(input [31:0] g0);\n'
+            '        reg [31:0] z;\n'
+            '        begin z = g0 ^ (g0 << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end\n'
+            '    endfunction\n'
+            f'    wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or chr(0)[:0]})" for n in range(V))};\n'
+            f'    wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};\n'
+        )
+    argmax_block = ''
+    if has_argmax:
+        argmax_block = (
+            '    // For argmax: the largest element of each word, from the tournament, and\n'
+            '    // better: it is the largest so far, which is best, at ix.\n'
+            + '\n'.join(rounds) + '\n'
+            + f'    reg signed [{W - 1}:0] best;\n'
+            + f'    reg [{IX - 1}:0] ix;\n'
+            + f'    wire better = first{2 * V - 2} || max{2 * V - 2} > best;\n'
+        )
     nl = '\n'
     out_b = out_bytes_for(*m.range[m.output])
     verilog = f'''\
@@ -1425,23 +1708,15 @@ module permacast (
     // the matrix, so the sums stay as they are. o: the words stored so far. g:
     // the random generator, and gs its next values, one for each vector lane.
     reg [{index(len(ops)) - 1}:0] op;
-    reg [{N - 1}:0] i, j, i1, i2, i3, i4, j1, j2, j3, o;
+    reg [{N - 1}:0] i, j, i1, i2{', i3' if need_i3 else ''}{', i4' if need_i4 else ''}, j1{', j2' if need_j2 else ''}{', j3' if (has_argmax and RD == 2) else ''}, o;
     reg [{K - 1}:0] k;
     reg [{T}:1] v, put;
-    reg run, zero3;
-    integer s;
+    reg run{', zero3' if has_argmax else ''};
+    wire [{T}:0] v_ext = {{v, run}};
+    integer s{', sr_k' if sr_decls else ''};
     reg signed [{W - 1}:0] t3;
     reg [{mat_w - 1}:0] w3;
-    reg [{V * W - 1}:0] u3;
-    reg [{LV - 1}:0] tail3;
-    reg [31:0] g;
-    function [31:0] xorshift(input [31:0] g0);
-        reg [31:0] z;
-        begin z = g0 ^ (g0 << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end
-    endfunction
-    wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or ''})" for n in range(V))};
-    wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};
-
+{f'    reg [{V * W - 1}:0] u3;{nl}' if has_argmax else ''}{f'    reg [{LV - 1}:0] tail3;{nl}' if has_argmax else ''}{rand_block}
     // The store engine: left words of outs_w, the sums of a row of the matrix
     // lanes, to store at word oa of RAM slot dest.
     wire [{L * A - 1}:0] outs_w;
@@ -1456,7 +1731,8 @@ module permacast (
     // it is a matrix product, the ticks deep by which its results lag stage 2,
     // the elements less one in the last word, tail, and the RAM slot wslot it
     // writes.
-    reg [{N - 1}:0] imax, jmax, jend, deep;
+    reg [{N - 1}:0] imax, jmax, jend;
+    reg [{D_BITS - 1}:0] deep;
     reg [{LV - 1}:0] tail;
     reg [{S_BITS - 1}:0] wslot;
     wire store_wbusy = {store_wbusy_expr};
@@ -1479,14 +1755,13 @@ module permacast (
     reg [{N - 1}:0] a;
     reg [{K - 1}:0] base;
     reg signed [{W - 1}:0] t;
-{tu_decl}    reg [{V * W - 1}:0] u;
-    always @* begin
-        a = i; base = 0; t = 0;{tu_zero} u = 0;
+{tu_decl}{f'    reg [{V * W - 1}:0] u;{nl}' if has_argmax else ''}    always @* begin
+        a = i; base = 0; t = 0;{tu_zero}{' u = 0;' if has_argmax else ''}
         case (op)
 {nl.join(cases)}
         endcase
     end
-{in_block}
+{in_block}{nl.join(sr_decls) + (nl if sr_decls else '')}
     always @(posedge clk) begin
 {nl.join(reads)}
     end
@@ -1496,14 +1771,7 @@ module permacast (
 {bank_inst}
 {ep_store_block}
 {stream_block}
-
-    // For argmax: the largest element of each word, from the tournament, and
-    // better: it is the largest so far, which is best, at ix.
-{nl.join(rounds)}
-    reg signed [{W - 1}:0] best;
-    reg [{IX - 1}:0] ix;
-    wire better = first{2 * V - 2} || max{2 * V - 2} > best;
-
+{argmax_block}
     // Each vector lane: its result r, the vectors it computes where they are
     // read, with the registers that delay them, and its copy of each table.
 {nl.join(wires)}
@@ -1521,20 +1789,18 @@ module permacast (
     always @(posedge clk) begin
         v[1] <= run; put[1] <= run && j == jmax;
         for (s = 2; s <= {T}; s = s + 1) begin  // only as far as the stage of the results of op
-            v[s] <= s <= 2 + deep && v[s - 1]; put[s] <= s <= 2 + deep && put[s - 1];
+            v[s] <= s <= {RD} + deep && v[s - 1]; put[s] <= s <= {RD} + deep && put[s - 1];
         end
-        i1 <= i; i2 <= i1; i3 <= i2; i4 <= i3; j1 <= j; j2 <= j1; j3 <= j2; zero3 <= j2 == 0;
-        t3 <= t; w3 <= {'mat_d' if mats else '0'}; u3 <= u; tail3 <= tail;
-        if (put[2 + deep]) o <= o + 1;
-        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end
-        if (v[2] && ({draws})) g <= gs[32 * (v[1] ? {V - 1} : tail) +: 32];  // as many draws as lanes took
-{stream_g_update}        if (rst) begin
-            op <= 0; run <= 0; v <= 0; put <= 0; g <= seed;
+        i1 <= i; i2 <= i1;{' i3 <= i2;' if need_i3 else ''}{' i4 <= i3;' if need_i4 else ''} j1 <= j;{' j2 <= j1;' if need_j2 else ''}{' j3 <= j2;' if (has_argmax and RD == 2) else ''}{f' zero3 <= j{RD} == 0;' if has_argmax else ''}
+        t3 <= t; w3 <= {'mat_d' if mats else '0'};{' u3 <= u; tail3 <= tail;' if has_argmax else ''}
+        if (put[{RD} + deep]) o <= o + 1;
+{f'        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end{nl}' if has_argmax else ''}{f'        if (v[{RD}] && ({draws})) g <= gs[32 * (v_ext[{RD - 1}] ? {V - 1} : tail) +: 32];{nl}' if active_rand else ''}{stream_g_update}        if (rst) begin
+            op <= 0; run <= 0; v <= 0; put <= 0;{' g <= seed;' if has_rand else ''}
         end else if (run) begin  // read a column
             if (j <= jend) k <= k + 1;
             j <= j == jmax ? 0 : j + 1;
             if (j == jmax) begin i <= i + 1; run <= i != imax; end
-        end else if (v[2 + deep] && !v[1 + deep])  // the last result is being stored
+        end else if (v_ext[{RD} + deep] && !v_ext[{RD - 1} + deep])  // the last result is being stored
             op <= op == {len(ops) - 1} ? {first} : op + 1;
         else if (v == 0 && op1 == op && (op != {first} || {'in_done' if vec_in else 'start'}) && !store_wbusy) begin  // begin
             i <= 0; j <= 0; k <= base; o <= {'wbase' if has_multi_rbank else '0'}; run <= 1;
@@ -1542,7 +1808,7 @@ module permacast (
     end
 
     assign ready = op == {first} && !run && v == 0 && {ready_drain_expr}{' && !rst && op1 == op && !in_done' if vec_in else (' && !rst && op1 == op' if not m.state else '')};
-    assign valid = v[3] && op == {emit};
+    assign valid = v[{RD + 1}] && op == {emit};
     assign y = t3;
 endmodule
 
