@@ -588,7 +588,7 @@ out y
     checks.append(pool.submit(chip_bridges, vec_u16, vec_ff_data[:6], 1, (4, 2)))
     checks.append(pool.submit(chip_bridges, vec_rec, vec_rec_data[:6], 1, (4, 2)))
     checks.append(pool.submit(chip_bridges, vec_banked, vec_banked_data[:6], 1, (1, 1), True))
-    checks.append(pool.submit(outputs, *random_model(rng), (16, 4)))  # V=4 GF(2) parallel xorshift32
+    checks.append(pool.submit(outputs, *random_model(rng), (16, 8)))  # V=8 GF(2) parallel xorshift32
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()

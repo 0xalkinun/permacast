@@ -1707,7 +1707,7 @@ endmodule'''
     rand_block = ''
     rand_aligned = bool(active_rand) and all(n % V == 0 for n, _ in active_rand.values())
     if has_rand:
-        if V <= 2:
+        if V <= 4:
             rand_block = (
                 '    reg [31:0] g;\n'
                 '    function [31:0] xorshift(input [31:0] g0);\n'

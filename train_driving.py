@@ -30,9 +30,61 @@ def qweight(p, spec):
     if spec == 'asym2':
         v = p * 1.5 - 0.5
         return ste(v, v.round().clamp(-2, 1))
+    if isinstance(spec, tuple) and spec[0] == 'asym_k':
+        b = spec[1]
+        lo, hi = -(1 << (b - 1)), (1 << (b - 1)) - 1
+        v = p * ((hi - lo) / 2.0) - 0.5
+        return ste(v, v.round().clamp(lo, hi))
     if isinstance(spec, tuple) and spec[0] == 'nonneg':
         return ste(p * spec[1], (p * spec[1]).round())
     return ste(p * spec, (p * spec).round())
+
+
+def build_spatial_mask(units):
+    """Multi-scale 2D spatial receptive-field mask over the 16x32 road ROI:
+    25% fine 4x4 patches, 25% local 6x6 patches, 25% medium 8x12 bands, 25% global.
+    Exports to a plain SPEC.md matmul W0 with zero extra ROM bits or hardware ops."""
+    H, W = dd.IMG_H, dd.IMG_W
+    mask = torch.zeros(units, H * W)
+    q1, q2, q3 = units // 4, units // 2, (3 * units) // 4
+    c4 = [(y, x) for y in range(0, H, 4) for x in range(0, W, 4)]
+    c6 = [(y, x) for y in range(-1, H - 4, 4) for x in range(-1, W - 4, 4)]
+    c8 = [(y, x) for y in (0, 4, 8) for x in (0, 6, 14, 20)]
+    for i in range(q1):
+        y0, x0 = c4[i % len(c4)]
+        m = torch.zeros(H, W)
+        m[y0:y0 + 4, x0:x0 + 4] = 1.0
+        mask[i] = m.reshape(-1)
+    for i in range(q1, q2):
+        y0, x0 = c6[(i - q1) % len(c6)]
+        m = torch.zeros(H, W)
+        m[max(0, y0):min(H, y0 + 6), max(0, x0):min(W, x0 + 6)] = 1.0
+        mask[i] = m.reshape(-1)
+    for i in range(q2, q3):
+        y0, x0 = c8[(i - q2) % len(c8)]
+        m = torch.zeros(H, W)
+        m[y0:min(H, y0 + 8), x0:min(W, x0 + 12)] = 1.0
+        mask[i] = m.reshape(-1)
+    mask[q3:] = 1.0
+    return mask
+
+
+def qweight_w0(p, spec, zero_mean=True, mask=None):
+    """Quantize input projection W0 with optional brightness-invariant zero-mean & spatial mask."""
+    if spec == 'asym3':
+        v, lo, hi = p * 3.5 - 0.5, -4, 3
+    elif spec == 'asym2':
+        v, lo, hi = p * 1.5 - 0.5, -2, 1
+    else:
+        return qweight(p, spec)
+    if mask is not None:
+        if zero_mean:
+            cnt = mask.sum(dim=1, keepdim=True).clamp(min=1.0)
+            v = v - (v * mask).sum(dim=1, keepdim=True) / cnt
+        return ste(v, v.round().clamp(lo, hi)) * mask
+    if zero_mean:
+        v = v - v.mean(dim=1, keepdim=True)
+    return ste(v, v.round().clamp(lo, hi))
 
 
 def _wspec(bits, *shape):
@@ -45,121 +97,145 @@ def _wspec(bits, *shape):
     return levels, r / levels
 
 
-def driving_net(units, layers=4, ffn=None, bits=3, io_bits=None):
-    """Temporal Vision MinGRU + 1-frame optical-flow shift + ReLU-GLU for 20 Hz driving."""
+def driving_net(units, layers=4, ffn=None, bits=3, io_bits=None,
+                use_shift=True, use_ffn=True, post_shift=False):
+    """Temporal Vision MinGRU + optional 1-frame shift + ReLU-GLU for 20 Hz driving.
+
+    With post_shift=True (compact Tiny Tapeout mode), drops per-channel s_W scales
+    and places 8-bit biases after shr, cutting --tiny ASIC area sharply."""
     ffn = ffn or units
     io_bits = io_bits or bits
     io_lvl = (1 << (io_bits - 1)) - 1 if io_bits > 1 else 1
     b_lvl = (1 << (bits - 1)) - 1 if bits > 1 else 1
-    k0 = shift_for(dd.INPUT_DIM, io_lvl) + 6
-    kd = shift_for(units, b_lvl)
-    kf = shift_for(ffn, b_lvl)
-    ks, ksf = kd + 6, kf + 6
-    ky = max(4, kd + 2)
+    if post_shift:
+        k0 = 6 if io_bits == 2 else shift_for(dd.INPUT_DIM, io_lvl)
+        kd = max(2, int(round(math.log2(math.sqrt(units) * b_lvl * 0.55))))
+        kf = max(2, int(round(math.log2(math.sqrt(ffn) * b_lvl * 0.55))))
+        ks, ksf, ky = kd, kf, 1
+    else:
+        k0 = shift_for(dd.INPUT_DIM, io_lvl) + 6
+        kd = shift_for(units, b_lvl)
+        kf = shift_for(ffn, b_lvl)
+        ks, ksf = kd + 6, kf + 6
+        ky = max(4, kd + 2)
 
     consts = {
         'W0': _wspec(io_bits, units, dd.INPUT_DIM),
-        's_W0': (('nonneg', 127), torch.full((units,), 64.0 / 127.0)),
-        'b0': (127 << k0, torch.zeros(units)),
         'Wy': _wspec(bits, dd.NUM_TARGETS, units),
-        's_Wy': (('nonneg', 127), torch.full((dd.NUM_TARGETS,), 64.0 / 127.0)),
-        'by': (512, torch.zeros(dd.NUM_TARGETS)),
     }
+    if post_shift:
+        consts['b0'] = (('asym_k', 8), torch.zeros(units))
+        consts['by'] = (('asym_k', 8), torch.zeros(dd.NUM_TARGETS))
+    else:
+        consts['s_W0'] = (('nonneg', 127), torch.full((units,), 64.0 / 127.0))
+        consts['b0'] = (127 << k0, torch.zeros(units))
+        consts['s_Wy'] = (('nonneg', 127), torch.full((dd.NUM_TARGETS,), 64.0 / 127.0))
+        consts['by'] = (512, torch.zeros(dd.NUM_TARGETS))
+
     program = f'in x {dd.INPUT_DIM} -128 127\n'
     for l in range(1, layers + 1):
-        program += f'state h{l} {units} -127 127\nstate p{l} {units} -127 127\nstate q{l} {units} -127 127\n'
-    program += f'''\
-matmul x0a W0 x
-mul x0s x0a s_W0
-add x0b x0s b0
-shr x0c x0b {k0}
-clamp x0 x0c -127 127
-'''
+        program += f'state h{l} {units} -127 127\n'
+        if use_shift:
+            program += f'state p{l} {units} -127 127\n'
+            if use_ffn:
+                program += f'state q{l} {units} -127 127\n'
+    if post_shift:
+        program += f'matmul x0a W0 x\nshr x0b x0a {k0}\nadd x0c x0b b0\nclamp x0 x0c -127 127\n'
+    else:
+        program += f'matmul x0a W0 x\nmul x0s x0a s_W0\nadd x0b x0s b0\nshr x0c x0b {k0}\nclamp x0 x0c -127 127\n'
+
+    def _proj(pfx, w, inp, s_w, b, k, lo, hi, out_nm):
+        if post_shift:
+            return f'matmul {pfx}0 {w} {inp}\nshr {pfx}1 {pfx}0 {k}\nadd {pfx}2 {pfx}1 {b}\nclamp {out_nm} {pfx}2 {lo} {hi}\n'
+        return f'matmul {pfx}0 {w} {inp}\nmul {pfx}s {pfx}0 {s_w}\nadd {pfx}1 {pfx}s {b}\nshr {pfx}2 {pfx}1 {k}\nclamp {out_nm} {pfx}2 {lo} {hi}\n'
+
     for l in range(1, layers + 1):
         consts.update({
-            f'mp{l}': (('nonneg', 128), torch.full((units,), 0.5)),
-            f'mq{l}': (('nonneg', 128), torch.full((units,), 0.5)),
-            f'Wz{l}': _wspec(bits, units, units), f's_Wz{l}': (('nonneg', 127), torch.full((units,), 64.0 / 127.0)),
-            f'bz{l}': (127 << ks, torch.linspace(0.05, 0.85, units)),
-            f'Wc{l}': _wspec(bits, units, units), f's_Wc{l}': (('nonneg', 127), torch.full((units,), 64.0 / 127.0)),
-            f'bc{l}': (127 << ks, torch.zeros(units)),
-            f'Wg{l}': _wspec(bits, ffn, units), f's_Wg{l}': (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0)),
-            f'bg{l}': (127 << ks, torch.zeros(ffn)),
-            f'Wv{l}': _wspec(bits, ffn, units), f's_Wv{l}': (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0)),
-            f'bv{l}': (127 << ks, torch.zeros(ffn)),
-            f'Wo{l}': _wspec(bits, units, ffn), f's_Wo{l}': (('nonneg', 127), torch.full((units,), 64.0 / 127.0)),
-            f'bo{l}': (127 << ksf, torch.zeros(units)),
+            f'Wz{l}': _wspec(bits, units, units),
+            f'bz{l}': (('asym_k', 8) if post_shift else (127 << ks), torch.linspace(0.05, 0.85, units)),
+            f'Wc{l}': _wspec(bits, units, units),
+            f'bc{l}': (('asym_k', 8) if post_shift else (127 << ks), torch.zeros(units)),
         })
+        if not post_shift:
+            consts[f's_Wz{l}'] = (('nonneg', 127), torch.full((units,), 64.0 / 127.0))
+            consts[f's_Wc{l}'] = (('nonneg', 127), torch.full((units,), 64.0 / 127.0))
         inp = f'x{l - 1}'
-        program += f'''\
-sub pd_{l} p{l} {inp}
-mul pm_{l} mp{l} pd_{l}
-shr ps_{l} pm_{l} 7
-add pt_{l} {inp} ps_{l}
-clamp xin_{l} pt_{l} -127 127
-next p{l} {inp}
-matmul z0_{l} Wz{l} xin_{l}
-mul zs_{l} z0_{l} s_Wz{l}
-add z1_{l} zs_{l} bz{l}
-shr z2_{l} z1_{l} {ks}
-clamp z_{l} z2_{l} 0 128
-matmul c0_{l} Wc{l} xin_{l}
-mul cs_{l} c0_{l} s_Wc{l}
-add c1_{l} cs_{l} bc{l}
-shr c2_{l} c1_{l} {ks}
-clamp c_{l} c2_{l} -127 127
-sub d_{l} c_{l} h{l}
-mul u_{l} z_{l} d_{l}
-shr s_{l} u_{l} 7
-add t_{l} h{l} s_{l}
-clamp h{l}n t_{l} -127 127
-next h{l} h{l}n
-add xm0_{l} {inp} h{l}n
-clamp xm_{l} xm0_{l} -127 127
-sub qd_{l} q{l} xm_{l}
-mul qm_{l} mq{l} qd_{l}
-shr qs_{l} qm_{l} 7
-add qt_{l} xm_{l} qs_{l}
-clamp fin_{l} qt_{l} -127 127
-next q{l} xm_{l}
-matmul g0_{l} Wg{l} fin_{l}
-mul gs_{l} g0_{l} s_Wg{l}
-add g1_{l} gs_{l} bg{l}
-shr g2_{l} g1_{l} {ks}
-clamp g_{l} g2_{l} 0 127
-matmul v0_{l} Wv{l} fin_{l}
-mul vs_{l} v0_{l} s_Wv{l}
-add v1_{l} vs_{l} bv{l}
-shr v2_{l} v1_{l} {ks}
-clamp v_{l} v2_{l} -127 127
-mul gv_{l} g_{l} v_{l}
-shr fm_{l} gv_{l} 7
-matmul o0_{l} Wo{l} fm_{l}
-mul os_{l} o0_{l} s_Wo{l}
-add o1_{l} os_{l} bo{l}
-shr o2_{l} o1_{l} {ksf}
-add o3_{l} xm_{l} o2_{l}
-clamp x{l} o3_{l} -127 127
-'''
-    program += f'''\
-matmul y0 Wy x{layers}
-mul ys y0 s_Wy
-shr yq ys {ky}
-add y yq by
-out y
-'''
-    return consts, program, (layers, k0, ks, ksf, ky)
+        rin = inp
+        if use_shift:
+            consts[f'mp{l}'] = (('nonneg', 128), torch.full((units,), 0.5))
+            program += (
+                f'sub pd_{l} p{l} {inp}\nmul pm_{l} mp{l} pd_{l}\nshr ps_{l} pm_{l} 7\n'
+                f'add pt_{l} {inp} ps_{l}\nclamp xin_{l} pt_{l} -127 127\nnext p{l} {inp}\n'
+            )
+            rin = f'xin_{l}'
+        xm_nm = f'xm_{l}' if use_ffn else f'x{l}'
+        program += _proj(f'z_{l}_', f'Wz{l}', rin, f's_Wz{l}', f'bz{l}', ks, 0, 128, f'z_{l}')
+        program += _proj(f'c_{l}_', f'Wc{l}', rin, f's_Wc{l}', f'bc{l}', ks, -127, 127, f'c_{l}')
+        program += (
+            f'sub d_{l} c_{l} h{l}\nmul u_{l} z_{l} d_{l}\nshr s_{l} u_{l} 7\n'
+            f'add t_{l} h{l} s_{l}\nclamp h{l}n t_{l} -127 127\nnext h{l} h{l}n\n'
+            f'add xm0_{l} {inp} h{l}n\nclamp {xm_nm} xm0_{l} -127 127\n'
+        )
+        if use_ffn:
+            consts.update({
+                f'Wg{l}': _wspec(bits, ffn, units),
+                f'bg{l}': (('asym_k', 8) if post_shift else (127 << ks), torch.zeros(ffn)),
+                f'Wv{l}': _wspec(bits, ffn, units),
+                f'bv{l}': (('asym_k', 8) if post_shift else (127 << ks), torch.zeros(ffn)),
+                f'Wo{l}': _wspec(bits, units, ffn),
+                f'bo{l}': (('asym_k', 8) if post_shift else (127 << ksf), torch.zeros(units)),
+            })
+            if not post_shift:
+                consts[f's_Wg{l}'] = (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0))
+                consts[f's_Wv{l}'] = (('nonneg', 127), torch.full((ffn,), 64.0 / 127.0))
+                consts[f's_Wo{l}'] = (('nonneg', 127), torch.full((units,), 64.0 / 127.0))
+            fin = f'xm_{l}'
+            if use_shift:
+                consts[f'mq{l}'] = (('nonneg', 128), torch.full((units,), 0.5))
+                program += (
+                    f'sub qd_{l} q{l} xm_{l}\nmul qm_{l} mq{l} qd_{l}\nshr qs_{l} qm_{l} 7\n'
+                    f'add qt_{l} xm_{l} qs_{l}\nclamp fin_{l} qt_{l} -127 127\nnext q{l} xm_{l}\n'
+                )
+                fin = f'fin_{l}'
+            program += _proj(f'g_{l}_', f'Wg{l}', fin, f's_Wg{l}', f'bg{l}', ks, 0, 127, f'g_{l}')
+            program += _proj(f'v_{l}_', f'Wv{l}', fin, f's_Wv{l}', f'bv{l}', ks, -127, 127, f'v_{l}')
+            program += f'mul gv_{l} g_{l} v_{l}\nshr fm_{l} gv_{l} 7\n'
+            if post_shift:
+                program += (
+                    f'matmul o0_{l} Wo{l} fm_{l}\nshr o1_{l} o0_{l} {ksf}\n'
+                    f'add o2_{l} o1_{l} bo{l}\nadd o3_{l} xm_{l} o2_{l}\nclamp x{l} o3_{l} -127 127\n'
+                )
+            else:
+                program += (
+                    f'matmul o0_{l} Wo{l} fm_{l}\nmul os_{l} o0_{l} s_Wo{l}\nadd o1_{l} os_{l} bo{l}\n'
+                    f'shr o2_{l} o1_{l} {ksf}\nadd o3_{l} xm_{l} o2_{l}\nclamp x{l} o3_{l} -127 127\n'
+                )
+    if post_shift:
+        program += f'matmul y0 Wy x{layers}\nshr yq y0 {ky}\nadd y yq by\nout y\n'
+    else:
+        program += f'matmul y0 Wy x{layers}\nmul ys y0 s_Wy\nshr yq ys {ky}\nadd y yq by\nout y\n'
+    return consts, program, (layers, k0, ks, ksf, ky, use_shift, use_ffn, post_shift)
 
 
 def forward_fast(q, x, cfg, dropout=0.0):
     """Exact batched temporal execution of driving_net() using Triton IntScan."""
-    layers, k0, ks, ksf, ky = cfg
-    h = qshr((x @ q['W0'].T) * q['s_W0'] + q['b0'], k0).clamp(-127, 127)
+    layers, k0, ks, ksf, ky, use_shift, use_ffn, post_shift = cfg
+    if post_shift:
+        h = (qshr(x @ q['W0'].T, k0) + q['b0']).clamp(-127, 127)
+    else:
+        h = qshr((x @ q['W0'].T) * q['s_W0'] + q['b0'], k0).clamp(-127, 127)
     for l in range(1, layers + 1):
-        prev = F.pad(h[:, :-1], (0, 0, 1, 0))
-        rin = (h + qshr(q[f'mp{l}'] * (prev - h), 7)).clamp(-127, 127)
-        z = qshr((rin @ q[f'Wz{l}'].T) * q[f's_Wz{l}'] + q[f'bz{l}'], ks).clamp(0, 128)
-        c = qshr((rin @ q[f'Wc{l}'].T) * q[f's_Wc{l}'] + q[f'bc{l}'], ks).clamp(-127, 127)
+        if use_shift:
+            prev = F.pad(h[:, :-1], (0, 0, 1, 0))
+            rin = (h + qshr(q[f'mp{l}'] * (prev - h), 7)).clamp(-127, 127)
+        else:
+            rin = h
+        if post_shift:
+            z = (qshr(rin @ q[f'Wz{l}'].T, ks) + q[f'bz{l}']).clamp(0, 128)
+            c = (qshr(rin @ q[f'Wc{l}'].T, ks) + q[f'bc{l}']).clamp(-127, 127)
+        else:
+            z = qshr((rin @ q[f'Wz{l}'].T) * q[f's_Wz{l}'] + q[f'bz{l}'], ks).clamp(0, 128)
+            c = qshr((rin @ q[f'Wc{l}'].T) * q[f's_Wc{l}'] + q[f'bc{l}'], ks).clamp(-127, 127)
         if triton is not None and x.is_cuda:
             s = _IntScan.apply(z, c)
         else:
@@ -170,15 +246,30 @@ def forward_fast(q, x, cfg, dropout=0.0):
                 outs.append(st)
             s = torch.stack(outs, 1)
         xm = (h + s).clamp(-127, 127)
-        prev2 = F.pad(xm[:, :-1], (0, 0, 1, 0))
-        fin = (xm + qshr(q[f'mq{l}'] * (prev2 - xm), 7)).clamp(-127, 127)
-        g = qshr((fin @ q[f'Wg{l}'].T) * q[f's_Wg{l}'] + q[f'bg{l}'], ks).clamp(0, 127)
-        v = qshr((fin @ q[f'Wv{l}'].T) * q[f's_Wv{l}'] + q[f'bv{l}'], ks).clamp(-127, 127)
-        fm = qshr(g * v, 7)
-        if dropout > 0.0:
-            fm = F.dropout(fm, p=dropout, training=True)
-        o = qshr((fm @ q[f'Wo{l}'].T) * q[f's_Wo{l}'] + q[f'bo{l}'], ksf)
-        h = (xm + o).clamp(-127, 127)
+        if use_ffn:
+            if use_shift:
+                prev2 = F.pad(xm[:, :-1], (0, 0, 1, 0))
+                fin = (xm + qshr(q[f'mq{l}'] * (prev2 - xm), 7)).clamp(-127, 127)
+            else:
+                fin = xm
+            if post_shift:
+                g = (qshr(fin @ q[f'Wg{l}'].T, ks) + q[f'bg{l}']).clamp(0, 127)
+                v = (qshr(fin @ q[f'Wv{l}'].T, ks) + q[f'bv{l}']).clamp(-127, 127)
+            else:
+                g = qshr((fin @ q[f'Wg{l}'].T) * q[f's_Wg{l}'] + q[f'bg{l}'], ks).clamp(0, 127)
+                v = qshr((fin @ q[f'Wv{l}'].T) * q[f's_Wv{l}'] + q[f'bv{l}'], ks).clamp(-127, 127)
+            fm = qshr(g * v, 7)
+            if dropout > 0.0:
+                fm = F.dropout(fm, p=dropout, training=True)
+            if post_shift:
+                o = qshr(fm @ q[f'Wo{l}'].T, ksf) + q[f'bo{l}']
+            else:
+                o = qshr((fm @ q[f'Wo{l}'].T) * q[f's_Wo{l}'] + q[f'bo{l}'], ksf)
+            h = (xm + o).clamp(-127, 127)
+        else:
+            h = xm
+    if post_shift:
+        return qshr(h @ q['Wy'].T, ky) + q['by']
     return qshr((h @ q['Wy'].T) * q['s_Wy'], ky) + q['by']
 
 
@@ -243,7 +334,12 @@ def main():
     p.add_argument('--steps', type=int, default=8000)
     p.add_argument('--batch', type=int, default=64)
     p.add_argument('--rate', type=float, default=6e-3)
-    p.add_argument('--dropout', type=float, default=0.1)
+    p.add_argument('--dropout', type=float, default=0.25)
+    p.add_argument('--spatial', action='store_true', help='multi-scale spatial receptive-field mask on W0')
+    p.add_argument('--no-zero-mean', action='store_true', help='disable brightness-invariant zero-mean W0')
+    p.add_argument('--no-shift', action='store_true', help='omit 1-frame shift states p/q (compact --tiny ASIC)')
+    p.add_argument('--no-ffn', action='store_true', help='omit ReLU-GLU FFN (compact --tiny ASIC)')
+    p.add_argument('--post-shift', action='store_true', help='post-shift 8-bit biases without s_W scales (--tiny ASIC)')
     p.add_argument('--wandb', action='store_true')
     p.add_argument('--wandb-project', default='permacast')
     p.add_argument('--wandb-entity', default=None)
@@ -263,12 +359,21 @@ def main():
     zero_mae = float(vy_t.abs().mean().item())
     print(f'Loaded {len(tx):,} train / {len(vx):,} valid driving clips (zero-steer valid MAE={zero_mae:.1f} cm)', flush=True)
 
-    consts, program, cfg = driving_net(args.units, args.layers, args.ffn, args.bits, args.io_bits)
+    consts, program, cfg = driving_net(
+        args.units, args.layers, args.ffn, args.bits, args.io_bits,
+        use_shift=not args.no_shift, use_ffn=not args.no_ffn, post_shift=args.post_shift,
+    )
     spec = {name: s for name, (s, _) in consts.items()}
     latent = {name: t.to(device).requires_grad_() for name, (_, t) in consts.items()}
+    w0_mask = build_spatial_mask(args.units).to(device) if args.spatial else None
+    zero_mean = not args.no_zero_mean
 
     def quantized():
-        return {name: qweight(t, spec[name]) for name, t in latent.items()}
+        return {
+            name: (qweight_w0(t, spec[name], zero_mean=zero_mean, mask=w0_mask)
+                   if name == 'W0' else qweight(t, spec[name]))
+            for name, t in latent.items()
+        }
 
     def to_text():
         c = {name: t.long().cpu().numpy() for name, t in quantized().items()}
@@ -298,9 +403,10 @@ def main():
         if flip.any():
             xb[flip] = xb[flip].view(-1, dd.CLIP_LEN, dd.IMG_H, dd.IMG_W).flip(-1).reshape(-1, dd.CLIP_LEN, dd.INPUT_DIM)
             yb[flip] = -yb[flip]
-        # Mild brightness jitter (+/- 10) for lighting invariance across routes
-        jitter = torch.randint(-10, 11, (args.batch, 1, 1), device=device, dtype=torch.float32)
-        xb = (xb + jitter).clamp(-128.0, 127.0)
+        # Exposure & contrast augmentation for route invariance across daytime/dusk lighting
+        contrast = torch.empty((args.batch, 1, 1), device=device).uniform_(0.60, 1.50)
+        bright = torch.empty((args.batch, 1, 1), device=device).uniform_(-35.0, 35.0)
+        xb = (xb * contrast + bright).round().clamp(-128.0, 127.0)
 
         pred = forward_fast(quantized(), xb, cfg, dropout=args.dropout)
         loss = F.l1_loss(pred, yb)
