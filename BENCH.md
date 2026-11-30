@@ -76,11 +76,11 @@ here matches [ref.py](ref.py) bit for bit.
 | mingru6-ecp5 | 256 | 4 | 5,838 | 51.6 | 8,833 | 57,286 | 15,591 | 198 | 12 |
 | mingru6-ecp5 (`U=2`) | 128 | 4 | **4,653** | 59.2 | **12,722** | 34,146 | 9,869 | 133 | 8 |
 | chess-ecp5 | 256 | 4 | 5,221 | 66.5 | **12,738** | 51,952 | 13,163 | 142 | 12 |
-| chess-ecp5 (`U=2`) | 128 | 4 | 4,944 | 56.1 | 11,350 | 32,916 | 9,076 | 142 | 9 |
+| chess-ecp5 (`U=2`) | 128 | 4 | 4,944 | 59.5 | 12,035 | 31,403 | 8,838 | 142 | 9 |
 | driving-ecp5 | 256 | 4 | 5,579 | 64.6 | 11,581 | 54,871 | 13,263 | 117 | 12 |
-| driving-ecp5 (`U=2`) | 128 | 4 | **4,133** | 48.2 | **11,668** | 33,355 | 9,412 | 121 | 9 |
+| driving-ecp5 (`U=2`) | 128 | 4 | **4,133** | 63.3 | **15,316** | 32,105 | 9,356 | 120 | 9 |
 
-*(Note: Real `nextpnr-ecp5` P&R at `U=2` pushes `levels3-units404` to **40,595 steps/s** (+43% over the prior 28,327 record, with fewer LUTs) and `mingru6-ecp5` (`128 × 4 × 2`) to **12,722 B/s** (+44% faster with 40% fewer LUTs and 33% fewer BRAMs). Notice `levels3-units404` `128 × 8 × 4` has fewer ticks (1,396 vs. 1,709) but lower routed Fmax (52.3 vs. 69.4 MHz, `LTP` 19 vs. 15), illustrating why `bench.py --rtl` gates on logic depth. The `128 × 4 × 2` `chess-ecp5` and `driving-ecp5` rows above were routed before constant `shr`/`clamp` table specialization cut their post-synth `LTP` from 29–30 → 23–24.)*
+*(Note: Real `nextpnr-ecp5` P&R at `U=2` pushes `levels3-units404` to **40,595 steps/s** (+43% over the prior 28,327 record, with fewer LUTs), `mingru6-ecp5` (`128 × 4 × 2`) to **12,722 B/s** (+44% faster with 40% fewer LUTs and 33% fewer BRAMs), and `driving-ecp5` (`128 × 4 × 2`) to **15,316 fps** (766× real-time, +32% faster with 41% fewer LUTs). Notice `levels3-units404` `128 × 8 × 4` has fewer ticks (1,396 vs. 1,709) but lower routed Fmax (52.3 vs. 69.4 MHz, `LTP` 19 vs. 15), illustrating why `bench.py --rtl` gates on logic depth.)*
 
 ## Kintex-7 XC7K480T (Synthesis, Pre-P&R)
 

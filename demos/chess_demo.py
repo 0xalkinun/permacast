@@ -424,7 +424,7 @@ def render_pgn_mp4(runner, score_model, pgn_path, out_mp4, sf_path=None, preview
             draw.text((mx, my), txt, fill=(245, 250, 255) if is_last else (180, 194, 210), font=fonts['mono'])
 
         # Footer speed & honesty line
-        draw.text((PX, 666), 'K7 512x16: 8,849 moves/s @ 150 MHz (113 us/move) · zero DRAM',
+        draw.text((PX, 666), 'K7 512x64x8: 48,670 moves/s @ 150 MHz (20.5 us/move) · zero DRAM',
                   fill=(130, 152, 174), font=fonts['mono_xs'])
         draw.text((PX, 686), '40-game Elo benchmark: 1W-11D-28L vs SF-19 1700 · 38W-2D-0L vs random',
                   fill=(110, 130, 150), font=fonts['mono_xs'])

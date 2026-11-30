@@ -278,7 +278,7 @@ def main():
                 mae1 = float(np.abs(preds[:, 1] - gt_cm[:, 1]).mean())
                 mae3 = float(np.abs(preds[:, 5] - gt_cm[:, 5]).mean())
                 speed_txt = (f'Live FPGA: {runner.steps_per_sec:,.1f} fps' if args.backend in ('jtag', 'uart')
-                             else f'K7 512x16: 7,647 fps @ 150 MHz (382x RT) · CPU: {runner.steps_per_sec:,.0f} fps')
+                             else f'K7 512x64x8: 42,123 fps @ 150 MHz (2,106x RT) · CPU: {runner.steps_per_sec:,.0f} fps')
                 print(f'  {lbl}: MAE={clip_mae:.1f} cm (1s={mae1:.1f}, 3s={mae3:.1f}) vs straight={zero_mae:.1f} cm', flush=True)
                 meta = {
                     'model': args.model.stem,
