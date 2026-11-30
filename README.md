@@ -40,7 +40,7 @@ short program of integer operations.
 | [tb.v](tb.v) | The testbench that runs a compiled model in a simulator |
 | [chip.v](chip.v) | The chip: a compiled model behind a serial port |
 | [chip_tb.v](chip_tb.v) | The testbench that talks to the chip through its serial port |
-| [boards](boards) | The chip on FPGA boards (Tang Mega 138K, Kintex-7 XC7K480T) |
+| [boards](boards) | FPGA & ASIC top wrappers (Tang Mega 138K, Kintex-7 XC7K480T, Tiny Tapeout IHP SG13G2) |
 | [demos](demos) | Driving road-overlay MP4 and interactive/Stockfish chess demos (CPU or live FPGA) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |

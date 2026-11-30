@@ -1705,16 +1705,45 @@ endmodule'''
     )
     ready_drain_expr = 'left == 0 && !e1_v' if ep_pipe == 2 else 'left == 0'
     rand_block = ''
+    rand_aligned = bool(active_rand) and all(n % V == 0 for n, _ in active_rand.values())
     if has_rand:
-        rand_block = (
-            '    reg [31:0] g;\n'
-            '    function [31:0] xorshift(input [31:0] g0);\n'
-            '        reg [31:0] z;\n'
-            '        begin z = g0 ^ (g0 << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end\n'
-            '    endfunction\n'
-            f'    wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or chr(0)[:0]})" for n in range(V))};\n'
-            f'    wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};\n'
-        )
+        if V <= 2:
+            rand_block = (
+                '    reg [31:0] g;\n'
+                '    function [31:0] xorshift(input [31:0] g0);\n'
+                '        reg [31:0] z;\n'
+                '        begin z = g0 ^ (g0 << 13); z = z ^ (z >> 17); xorshift = z ^ (z << 5); end\n'
+                '    endfunction\n'
+                f'    wire [31:0] {", ".join(f"g{n + 1} = xorshift(g{n or chr(0)[:0]})" for n in range(V))};\n'
+                f'    wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};\n'
+            )
+        else:
+            # Parallel GF(2) matrix powers M^1..M^V of xorshift32: O(1) depth (~3 LUT6s) instead of O(V).
+            m1 = [0] * 32
+            for j in range(32):
+                s0 = 1 << j
+                s0 ^= (s0 << 13) & 0xffffffff
+                s0 ^= s0 >> 17
+                s0 ^= (s0 << 5) & 0xffffffff
+                for bi in range(32):
+                    if (s0 >> bi) & 1:
+                        m1[bi] |= 1 << j
+            mk = m1
+            glines = ['    reg [31:0] g;']
+            for k_i in range(1, V + 1):
+                bits_e = ', '.join(f"^(g & 32'h{mk[bi]:08x})" for bi in range(31, -1, -1))
+                glines.append(f'    wire [31:0] g{k_i} = {{{bits_e}}};')
+                if k_i < V:
+                    nxt = [0] * 32
+                    for bi in range(32):
+                        acc, row = 0, m1[bi]
+                        for c_i in range(32):
+                            if (row >> c_i) & 1:
+                                acc ^= mk[c_i]
+                        nxt[bi] = acc
+                    mk = nxt
+            glines.append(f'    wire [{32 * V - 1}:0] gs = {{{", ".join(f"g{n}" for n in range(V, 0, -1))}}};')
+            rand_block = '\n'.join(glines) + '\n'
     argmax_block = ''
     if has_argmax:
         argmax_block = (
@@ -1841,7 +1870,7 @@ module permacast (
         i1 <= i; i2 <= i1;{' i3 <= i2;' if need_i3 else ''}{' i4 <= i3;' if need_i4 else ''} j1 <= j;{' j2 <= j1;' if need_j2 else ''}{' j3 <= j2;' if (has_argmax and RD == 2) else ''}{f' zero3 <= j{RD} == 0;' if has_argmax else ''}
         t3 <= t; w3 <= {'mat_d' if mats else '0'};{' u3 <= u; tail3 <= tail;' if has_argmax else ''}
         if (put[{RD} + deep]) o <= o + 1;
-{f'        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end{nl}' if has_argmax else ''}{f'        if (v[{RD}] && ({draws})) g <= gs[32 * (v_ext[{RD - 1}] ? {V - 1} : tail) +: 32];{nl}' if active_rand else ''}{stream_g_update}        if (rst) begin
+{f'        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end{nl}' if has_argmax else ''}{f'        if (v[{RD}] && ({draws})) g <= {f"g{V}" if rand_aligned else f"gs[32 * (v_ext[{RD - 1}] ? {V - 1} : tail) +: 32]"};{nl}' if active_rand else ''}{stream_g_update}        if (rst) begin
             op <= 0; run <= 0; v <= 0; put <= 0;{' g <= seed;' if has_rand else ''}
         end else if (run) begin  // read a column
             if (j <= jend) k <= k + 1;
