@@ -135,6 +135,7 @@ def outputs(text, data, seed, lanes, tiny=False):
 
 
 JTAG_TB = '''\
+/* verilator lint_off INITIALDLY */
 module BSCANE2 #(parameter JTAG_CHAIN = 1) (
     output CAPTURE, DRCK, RESET, RUNTEST, SEL, SHIFT, TCK, TDI, TMS, UPDATE,
     input TDO
