@@ -590,4 +590,14 @@ out y
     checks += [pool.submit(chip, *m, n) for m, n in zip(chips, [(1, 1), (2, 1), (4, 2)])]
     for check in checks:
         check.result()
+
+# Verify shared demo Runner bit-exactness on CPU and ref.py backends (zero extra deps).
+from demos.runner import Runner
+with tempfile.TemporaryDirectory() as tmp:
+    pc_path = Path(tmp, 'vec_rec.pc')
+    pc_path.write_text(vec_rec)
+    with Runner(pc_path, backend='cpu') as r_cpu, Runner(pc_path, backend='ref') as r_ref:
+        out_cpu = r_cpu.run_seq(vec_rec_data[:6])
+        out_ref = r_ref.run_seq(vec_rec_data[:6])
+        assert (out_cpu == out_ref).all()
 print('ok')

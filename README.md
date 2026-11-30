@@ -41,6 +41,7 @@ short program of integer operations.
 | [chip.v](chip.v) | The chip: a compiled model behind a serial port |
 | [chip_tb.v](chip_tb.v) | The testbench that talks to the chip through its serial port |
 | [boards](boards) | The chip on FPGA boards (Tang Mega 138K, Kintex-7 XC7K480T) |
+| [demos](demos) | Driving road-overlay MP4 and interactive/Stockfish chess demos (CPU or live FPGA) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines, into [BENCH.md](BENCH.md) |
@@ -114,6 +115,15 @@ UART), though neither has been tried on physical hardware yet.
     python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
     python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
     python boards/k7_jtag.py --verify models/driving-k7.pc --data data/driving-valid.bin --steps 100
+
+## Demos
+
+Both demos verify bit-exactness against [ref.py](ref.py) and run on `cpu.c`/`ref.py` today or a live Kintex-7 over JTAG (`--backend jtag`) / UART (`--backend uart`):
+
+    python demos/driving_demo.py models/driving-k7.pc -o out/driving-k7-demo.mp4
+    python demos/chess_demo.py models/chess-k7.pc --play --color white
+    python demos/chess_demo.py models/chess-k7.pc --vs-stockfish /path/to/stockfish --elo 1700 \
+        --save-pgn out/chess-k7.pgn --render-mp4 out/chess-k7-demo.mp4
 
 ## Bench
 
