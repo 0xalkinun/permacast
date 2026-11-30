@@ -88,32 +88,32 @@ here matches [ref.py](ref.py) bit for bit.
 - **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
 - Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. At `512 × 64 × 8` (4,096 MACs/tick; 57–64% LUTs, 11–14% FFs, 71–76% `RAMB36E1`, 7% `DSP48E1`), projected 150 MHz throughput is **42.1k–49.0k steps/s** (`5.44–6.19×` faster than the original `512 × 16 × 1` sequential build), beating both the hardened 1-core AVX-VNNI CPU (`2.55–3.10×`) and 1-stream persistent CUDA RTX 3090 (`1.94–3.04×`)—and still beating both even at a conservative 100 MHz (`1.70–2.07×` CPU, `1.29–2.03×` 1-stream GPU). Even the lower-area `512 × 16 × 4` fallback (28–33% LUTs) beats both single-stream baselines at 150 MHz. Against the 1,024-stream Tensor-Core GPU, a single K7 still trails by `31–52×` on raw batched throughput.
 
-| Task | Model | `L × V × U` | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
-| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| Language | `mingru7-units448-k7` | 512 × 16 × 1 | 18,951 | 7,915 B/s | 0.50× / 0.49× | 75,124 | 35,644 | 740 (+48 R18) | 48 |
-| Language | `mingru7-units448-k7` | 512 × 16 × 4 | 6,403 | 23,427 B/s | 1.48× / 1.45× | 98,538 | 47,907 | 716 | 32 |
-| Language | `mingru7-units448-k7` | **512 × 64 × 8** | **3,061** | **49,004 B/s** | **3.10× / 3.04×** | 190,005 | 83,047 | 700 (+58 R18) | 128 |
-| Chess | `chess-k7` | 512 × 16 × 1 | 16,951 | 8,849 moves/s | 0.51× / 0.36× | 67,786 | 30,590 | 644 (+36 R18) | 48 |
-| Chess | `chess-k7` | 512 × 16 × 4 | 5,561 | 26,974 moves/s | 1.57× / 1.08× | 84,381 | 43,280 | 691 (+24 R18) | 35 |
-| Chess | `chess-k7` | **512 × 64 × 8** | **3,116** | **48,139 moves/s** | **2.80× / 1.94×** | 175,595 | 68,226 | 683 | 135 |
-| Driving | `driving-k7` | 512 × 16 × 1 | 19,604 | 7,651 fps | 0.46× / 0.44× | 68,082 | 32,468 | 698 (+23 R18) | 48 |
-| Driving | `driving-k7` | 512 × 16 × 4 | 6,873 | 21,825 fps | 1.32× / 1.26× | 87,485 | 41,574 | 670 | 35 |
-| Driving | `driving-k7` | **512 × 64 × 8** | **3,566** | **42,064 fps** | **2.55× / 2.43×** | 170,125 | 68,118 | 669 (+13 R18) | 135 |
+| Task | Model | `L × V × U` | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` | `LTP` |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Language | `mingru7-units448-k7` | 512 × 16 × 1 | 18,951 | 7,915 B/s | 0.50× / 0.49× | 75,124 | 35,644 | 740 (+48 R18) | 48 | — |
+| Language | `mingru7-units448-k7` | 512 × 16 × 4 | 6,403 | 23,427 B/s | 1.48× / 1.45× | 98,538 | 47,907 | 716 | 32 | — |
+| Language | `mingru7-units448-k7` | **512 × 64 × 8** | **3,060** | **49,020 B/s** | **3.10× / 3.04×** | 179,712 | 80,075 | 700 (+58 R18) | 128 | **18** |
+| Chess | `chess-k7` | 512 × 16 × 1 | 16,951 | 8,849 moves/s | 0.51× / 0.36× | 67,786 | 30,590 | 644 (+36 R18) | 48 | — |
+| Chess | `chess-k7` | 512 × 16 × 4 | 5,561 | 26,974 moves/s | 1.57× / 1.08× | 84,381 | 43,280 | 691 (+24 R18) | 35 | — |
+| Chess | `chess-k7` | **512 × 64 × 8** | **3,082** | **48,670 moves/s** | **2.83× / 1.96×** | 165,039 | 64,676 | 700 | 135 | **18** |
+| Driving | `driving-k7` | 512 × 16 × 1 | 19,604 | 7,651 fps | 0.46× / 0.44× | 68,082 | 32,468 | 698 (+23 R18) | 48 | — |
+| Driving | `driving-k7` | 512 × 16 × 4 | 6,873 | 21,825 fps | 1.32× / 1.26× | 87,485 | 41,574 | 670 | 35 | — |
+| Driving | `driving-k7` | **512 × 64 × 8** | **3,561** | **42,123 fps** | **2.55× / 2.43×** | 169,156 | 68,345 | 657 (+13 R18) | 135 | **17** |
 
 ## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
 
-- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax).
+- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs including streaming input + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax) and [boards/tt-ihp.v](boards/tt-ihp.v) (`tt_um_permacast`).
 - All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm², `3 × 2` provides ~204,000 µm², and `4 × 2` (8-tile) provides ~272,000 µm² core area.
 
 | Task | Build | Ticks/step | Flip-flops | Sequential area, µm² | Total area, µm² | Est. TT IHP slot |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Language | `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 792,008 | >24 tiles (does not fit) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,365 | 1,343 | 65,792 | **128,389** | **`3 × 2`** (~63% density) / `4 × 2` (~47%) |
-| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `chip.v` UART) | 4,365 | 1,515 | 74,218 | **142,796** | **`3 × 2`** (~70% density) / `4 × 2` (~52%) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,433 | 447 | 21,898 | **63,404** | **`2 × 2`** (~47% density) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 6,433 | 553 | 27,091 | **72,368** | **`2 × 2`** (~53% density) |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,378 | 1,161 | 56,876 | **140,079** | **`3 × 2`** (~69% density) / `4 × 2` (~51%) |
-| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 1,378 | 1,357 | 66,478 | **156,056** | **`3 × 2`** (~76%) / `4 × 2` (~57%) |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1`, core) | 4,365 | 1,337 | 65,498 | **128,171** | **`3 × 2`** (~63% density) / `4 × 2` (~47%) |
+| Language | `tiny-16k-v3` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 4,365 | 1,509 | 73,924 | **142,227** | **`3 × 2`** (~70% density) / `4 × 2` (~52%) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,433 | 428 | 20,967 | **61,922** | **`2 × 2`** (~46% density) |
+| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 6,433 | 534 | 26,160 | **70,890** | **`2 × 2`** (~52% density) |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,378 | 967 | 47,372 | **122,363** | **`3 × 2`** (~60% density) / `4 × 2` (~45%) |
+| Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,378 | 1,163 | 56,974 | **139,315** | **`3 × 2`** (~68% density) / `4 × 2` (~51%) |
 
 ## Energy Baselines (Watts & Joules/step)
 
