@@ -128,6 +128,7 @@ Both demos verify bit-exactness against [ref.py](ref.py) and run on `cpu.c`/`ref
 ## Bench
 
     python bench.py model.pc --lanes 1 32 256 --valid data/stories-valid.txt
+    python bench.py --energy models/mingru7-units448-k7.pc models/chess-k7.pc models/driving-k7.pc
 
 ## Principles
 

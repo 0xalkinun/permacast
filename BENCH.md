@@ -104,3 +104,29 @@ here matches [ref.py](ref.py) bit for bit.
 | Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 6,445 | 824 | 40,367 | **97,626** | **`2 × 2`** (~72%) / `3 × 2` |
 | Driving | `driving-tiny-16k` (`--tiny 1 × 1`, core) | 1,413 | 1,374 | 67,311 | **162,149** | **`4 × 2`** (~60% density) |
 | Driving | `driving-tiny-16k` (`--tiny 1 × 1` + `chip.v` UART) | 1,413 | 1,652 | 80,929 | **188,946** | **`4 × 2`** (~69%) / `6 × 2` |
+
+## Energy Baselines (Watts & Joules/step)
+
+Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
+
+- **GPU (measured, NVML):** NVIDIA GeForce RTX 3090 board energy read directly from the hardware cumulative millijoule accumulator (`nvmlDeviceGetTotalEnergyConsumption` via `ctypes` on `libnvidia-ml.so.1`, zero external packages) over an uninterrupted 3.0 s CUDA Graph window (`allow_tf32 = False`, after 0.5 s steady-state warmup, bit-exact verified against [ref.py](ref.py)). True P8 idle is ~24.5 W (~110 W once a CUDA context is active).
+- **CPU (Intel RAPL, ready in `bench.py --energy`):** Reads `/sys/class/powercap/intel-rapl:0/energy_uj` (package) and `intel-rapl:0:0/energy_uj` (core) with wrap-around handling when readable. On this host `energy_uj` is `0400 root`, so CPU Watts/Joule rows are left unmeasured (`—`) rather than estimated—run `sudo python3 bench.py --energy ...` (or grant read access) to populate them.
+- **FPGA (awaiting physical XC7K480T):** Wall/rail Watts and Joules/step will be measured and added here once the `YZCA-00338` board arrives (`#6` / `#8`).
+
+| Task | Model | GPU 1-stream W | GPU 1-stream s/s | GPU 1-stream J/step | GPU 1-stream s/J | GPU 1,024 W | GPU 1,024 s/s | GPU 1,024 J/step | GPU 1,024 s/J |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Language | `tiny-16k-v3` | 159.5 W | 8,186 | 19.48 mJ | 51 | 314.9 W | 2,714,951 | 116.0 µJ | 8,622 |
+| Language | `levels3-units404` | 176.3 W | 12,512 | 14.09 mJ | 71 | 365.9 W | 2,039,995 | 179.4 µJ | 5,575 |
+| Language | `mingru6-ecp5` | 156.3 W | 2,076 | 75.32 mJ | 13 | 325.1 W | 800,804 | 405.9 µJ | 2,463 |
+| Language | `mingru6-gf180` | 165.5 W | 1,763 | 93.90 mJ | 11 | 360.4 W | 605,461 | 595.2 µJ | 1,680 |
+| Language | `mingru7-units448-k7` | 178.8 W | 1,386 | **129.05 mJ** | 8 | 373.9 W | 244,711 | **1.53 mJ** | 654 |
+| Chess | `chess-tiny-16k` | 159.6 W | 18,783 | 8.50 mJ | 118 | 307.5 W | 4,125,808 | 74.5 µJ | 13,417 |
+| Chess | `chess-ecp5` | 163.4 W | 7,532 | 21.70 mJ | 46 | 342.6 W | 2,025,029 | 169.2 µJ | 5,911 |
+| Chess | `chess-gf180` | 170.2 W | 6,050 | 28.13 mJ | 36 | 364.3 W | 1,344,050 | 271.0 µJ | 3,690 |
+| Chess | `chess-k7` | 182.7 W | 2,677 | **68.26 mJ** | 15 | 373.4 W | 392,434 | **951.5 µJ** | 1,051 |
+| Driving | `driving-tiny-16k` | 160.0 W | 11,526 | 13.88 mJ | 72 | 206.5 W | 7,477,798 | 27.6 µJ | 36,216 |
+| Driving | `driving-ecp5` | 160.1 W | 3,342 | 47.91 mJ | 21 | 325.7 W | 1,336,187 | 243.8 µJ | 4,102 |
+| Driving | `driving-gf180` | 163.6 W | 2,470 | 66.23 mJ | 15 | 362.1 W | 787,080 | 460.1 µJ | 2,173 |
+| Driving | `driving-k7` | 181.9 W | 1,450 | **125.41 mJ** | 8 | 360.0 W | 264,948 | **1.36 mJ** | 736 |
+
+*(Honest takeaway: At 1 stream—the real-time single-agent regime—an RTX 3090 burns **68–129 mJ/step** across the K7 flagships (`8–15 steps/J`). At 1,024 streams, however, the same RTX 3090 amortizes its ~360–374 W draw down to **0.95–1.53 mJ/step** (`654–1,051 steps/J`), which will rival or beat a ~15–20 W 28 nm Kintex-7 FPGA on batched energy per step. Winning batched energy decisively is why the roadmap targets custom mask-ROM silicon beyond the K7 FPGA proof.)*

@@ -19,15 +19,13 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from concurrent.futures import ProcessPoolExecutor
 from math import prod
 from pathlib import Path
 
 import numpy as np
-import torch
 
-import gpu
-import train
 from compile import bits, vector_lanes
 from ref import Model
 
@@ -36,6 +34,185 @@ STEPS = 10000  # steps timed on the CPU
 STREAMS = 1024  # streams run side by side on the GPU
 BUILDS = 6  # chips built at once, each of which can take a few gigabytes of memory
 ROUTE = 3600  # seconds given to place and route, which may never finish on a crowded chip
+RAPL_ROOT = Path('/sys/class/powercap')
+
+
+def rapl_delta_uj(e0, e1, max_range):
+    """Unsigned counter difference in microjoules, handling RAPL wrap-around."""
+    return (e1 - e0) if e1 >= e0 else (max_range - e0 + e1)
+
+
+class RAPL:
+    """Zero-dependency reader for Linux /sys/class/powercap Intel RAPL energy counters."""
+
+    def __init__(self, domains):
+        self.domains = domains  # list of (label, energy_path, max_range_uj)
+
+    @classmethod
+    def open(cls):
+        domains = []
+        reason = 'no Intel RAPL powercap interface found'
+        for p in sorted(RAPL_ROOT.glob('intel-rapl:*')):
+            ej = p / 'energy_uj'
+            if not ej.exists():
+                continue
+            label = (p / 'name').read_text().strip() if (p / 'name').exists() else p.name
+            try:
+                int(ej.read_text().strip())
+            except PermissionError:
+                reason = f'{ej} is root-only (mode {oct(ej.stat().st_mode & 0o777)})'
+                continue
+            mr_p = p / 'max_energy_range_uj'
+            max_range = int(mr_p.read_text().strip()) if mr_p.exists() else 2**32
+            domains.append((label, ej, max_range))
+        return (cls(domains), None) if domains else (None, reason)
+
+    def read(self):
+        return {label: int(ej.read_text().strip()) for label, ej, _ in self.domains}
+
+    def delta_joules(self, r0, r1):
+        out = {}
+        for label, _, max_range in self.domains:
+            out[label] = rapl_delta_uj(r0[label], r1[label], max_range) / 1e6
+        return out
+
+    def idle_watts(self, seconds=1.0):
+        r0, t0 = self.read(), time.perf_counter()
+        time.sleep(seconds)
+        r1, t1 = self.read(), time.perf_counter()
+        dt = t1 - t0
+        return {k: j / dt for k, j in self.delta_joules(r0, r1).items()}
+
+
+def fmt_energy(joules):
+    """Format Joules/step cleanly in uJ or mJ."""
+    if joules is None:
+        return '—'
+    uj = joules * 1e6
+    if uj < 1000.0:
+        return f'{uj:.1f} µJ'
+    return f'{joules * 1e3:.2f} mJ'
+
+
+def measure_cpu_energy(path, seconds=3.0, rapl=None):
+    """Measure bit-exact 1-core cpu.c speed and (if RAPL is readable) package Watts & J/step."""
+    text = path.read_text()
+    model = Model(text)
+    probe = inputs(model, 8)
+    probe_payload = encode_inputs(model, probe)
+    with tempfile.TemporaryDirectory() as tmp:
+        run('cc', '-O3', '-march=native', '-fwrapv', '-o', 'cpu', ROOT / 'cpu.c', cwd=tmp)
+        res = subprocess.run(['./cpu', path.resolve()], cwd=tmp, input=probe_payload,
+                             capture_output=True, check=True)
+        assert res.stdout.decode() == outputs(text, probe), f'{path}: the CPU differs from the reference'
+        # Calibrate step count for a sustained window when RAPL is active
+        cal_n = 256 if model.shape[model.input] else 1024
+        cal_payload = encode_inputs(model, inputs(model, cal_n))
+        res_c = subprocess.run(['./cpu', path.resolve()], cwd=tmp, input=cal_payload,
+                               capture_output=True, check=True)
+        est_sps = max(1.0, float(res_c.stderr.decode().split()[0]))
+        if rapl is None:
+            return {
+                'steps_per_s': est_sps,
+                'seconds': 0.0,
+                'watts': None,
+                'core_watts': None,
+                'j_per_step': None,
+                'steps_per_j': None,
+            }
+        n_steps = max(cal_n, min(200_000, int(round(est_sps * seconds))))
+        # Repeat a 256-step block to keep input generation fast and memory bounded
+        block = encode_inputs(model, inputs(model, 256))
+        reps, rem = divmod(n_steps, 256)
+        payload = block * reps + (encode_inputs(model, inputs(model, rem)) if rem else b'')
+
+        r0 = rapl.read() if rapl is not None else None
+        t0 = time.perf_counter()
+        res_m = subprocess.run(['./cpu', path.resolve()], cwd=tmp, input=payload,
+                               capture_output=True, check=True)
+        t1 = time.perf_counter()
+        r1 = rapl.read() if rapl is not None else None
+        steps_per_s = float(res_m.stderr.decode().split()[0])
+
+    dt = t1 - t0
+    pkg_w = core_w = j_per_step = steps_per_j = None
+    if rapl is not None and r0 is not None and r1 is not None:
+        dj = rapl.delta_joules(r0, r1)
+        pkg_key = next((k for k in dj if k.startswith('package')), next(iter(dj)))
+        pkg_w = dj[pkg_key] / dt
+        if 'core' in dj:
+            core_w = dj['core'] / dt
+        j_per_step = pkg_w / steps_per_s
+        steps_per_j = steps_per_s / pkg_w if pkg_w > 0 else 0.0
+    return {
+        'steps_per_s': steps_per_s,
+        'seconds': dt,
+        'watts': pkg_w,
+        'core_watts': core_w,
+        'j_per_step': j_per_step,
+        'steps_per_j': steps_per_j,
+    }
+
+
+def run_energy_bench(paths, seconds=3.0, streams=STREAMS, json_out=None):
+    """Measure and print reproducible CPU RAPL + GPU NVML energy baselines."""
+    import torch
+    import gpu
+
+    rapl, rapl_err = RAPL.open()
+    cpu_idle = rapl.idle_watts(1.0) if rapl is not None else None
+    with gpu.NVML() as nvml:
+        gpu_idle = nvml.idle_watts(1.0)
+        print(f'# Energy Baselines (steady-state {seconds:.1f}s windows, bit-exact vs ref.py)', flush=True)
+        print(f'- GPU: {torch.cuda.get_device_name()} via NVML hardware energy accumulator '
+              f'(idle: {gpu_idle:.1f} W)', flush=True)
+        if rapl is not None:
+            idle_s = ', '.join(f'{k}={w:.1f} W' for k, w in cpu_idle.items())
+            print(f'- CPU: {processor()} via Intel RAPL ({idle_s})', flush=True)
+        else:
+            print(f'- CPU: {processor()} (Intel RAPL unavailable: {rapl_err})', flush=True)
+        print(flush=True)
+
+        results = []
+        rows = []
+        for p in paths:
+            text = p.read_text()
+            c = measure_cpu_energy(p, seconds=seconds, rapl=rapl)
+            g1 = gpu.energy(text, streams=1, seconds=seconds, nvml=nvml)
+            gb = gpu.energy(text, streams=streams, seconds=seconds, nvml=nvml)
+            rec = {'model': p.stem, 'cpu': c, 'gpu_1': g1, f'gpu_{streams}': gb}
+            results.append(rec)
+            cpu_cell = (f"{c['watts']:.1f} W / {fmt_energy(c['j_per_step'])}"
+                        if c['watts'] is not None else f"— ({round(c['steps_per_s']):,} s/s)")
+            rows.append([
+                p.stem,
+                cpu_cell,
+                f"{g1['watts']:.1f} W", f"{round(g1['steps_per_s']):,}", fmt_energy(g1['j_per_step']),
+                f"{round(g1['steps_per_j']):,}",
+                f"{gb['watts']:.1f} W", f"{round(gb['steps_per_s']):,}", fmt_energy(gb['j_per_step']),
+                f"{round(gb['steps_per_j']):,}",
+            ])
+            print(f"{p.stem:22s} | GPU-1: {g1['watts']:5.1f}W {round(g1['steps_per_s']):6,} s/s {fmt_energy(g1['j_per_step']):>9s} "
+                  f"| GPU-{streams}: {gb['watts']:5.1f}W {round(gb['steps_per_s']):9,} s/s {fmt_energy(gb['j_per_step']):>8s}",
+                  flush=True)
+
+    print('\n' + table([
+        'Model', 'CPU 1-core (RAPL)',
+        'GPU 1-stream W', 'GPU 1-stream s/s', 'GPU 1-stream J/step', 'GPU 1-stream s/J',
+        f'GPU {streams:,} W', f'GPU {streams:,} s/s', f'GPU {streams:,} J/step', f'GPU {streams:,} s/J',
+    ], rows))
+    if json_out:
+        payload = {
+            'gpu_name': torch.cuda.get_device_name(),
+            'gpu_idle_w': gpu_idle,
+            'cpu_name': processor(),
+            'cpu_idle_w': cpu_idle,
+            'rapl_error': rapl_err,
+            'seconds': seconds,
+            'streams': streams,
+            'results': results,
+        }
+        Path(json_out).write_text(json.dumps(payload, indent=2) + '\n')
 
 
 def run(*command, cwd=None, timeout=None):
@@ -92,6 +269,8 @@ def measure_model(path, valid):
         return sum(prod(model.shape[n]) * bits(*model.range[n])
                    for n in model.shape if n != model.input and (n in model.const) == constant)
 
+    import gpu
+    import train
     alone, together = gpu.speed(text, 2000), gpu.speed(text, 200, STREAMS) * STREAMS
     quality = f'{train.evaluate(text, np.fromfile(valid, np.uint8)):.3f}' if valid else ''
     return [path.stem, hashlib.sha256(text.encode()).hexdigest()[:12], f'{stored(True):,}', f'{stored(False):,}',
@@ -144,7 +323,16 @@ if __name__ == '__main__':
     parser.add_argument('models', nargs='+', type=Path)
     parser.add_argument('--lanes', nargs='+', type=int, default=[1, 32, 256], help='matrix lanes')
     parser.add_argument('--valid', type=Path, help='held-out text to score the models on')
+    parser.add_argument('--energy', action='store_true', help='measure NVML GPU + RAPL CPU Watts and Joules/step')
+    parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
+    parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy')
+    parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
     args = parser.parse_args()
+    if args.energy:
+        run_energy_bench(args.models, seconds=args.seconds, streams=args.streams, json_out=args.json)
+        sys.exit(0)
+    import torch
+    import train
     models = [measure_model(p, args.valid) for p in args.models]  # one at a time, since they are timed
     with ProcessPoolExecutor(BUILDS) as pool:
         chips = list(pool.map(measure_chip, *zip(*[(p, n, vector_lanes(n)) for p in args.models for n in args.lanes])))

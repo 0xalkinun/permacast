@@ -591,7 +591,14 @@ out y
     for check in checks:
         check.result()
 
-# Verify shared demo Runner bit-exactness on CPU and ref.py backends (zero extra deps).
+# Verify shared demo Runner and energy helper math (zero extra CI deps).
+from bench import fmt_energy, rapl_delta_uj
+assert rapl_delta_uj(100, 250, 1000) == 150
+assert rapl_delta_uj(900, 50, 1000) == 150
+assert fmt_energy(0.000125) == '125.0 µJ'
+assert fmt_energy(0.01948) == '19.48 mJ'
+assert fmt_energy(None) == '—'
+
 from demos.runner import Runner
 with tempfile.TemporaryDirectory() as tmp:
     pc_path = Path(tmp, 'vec_rec.pc')
