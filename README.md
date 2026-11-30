@@ -83,11 +83,12 @@ compiled Verilog in one command:
 ## Simulate
 
 The compiler builds a chip from lanes that work side by side: matrix lanes,
-which only multiply and add, and vector lanes, which do the rest. More lanes
-make a faster and larger chip. Add `--tiny` for standard-cell logic ROMs and
-streaming `argmax` targeting Tiny Tapeout ASICs.
+which only multiply and add, vector lanes, which do the rest, and an optional
+K-unroll factor (`U`, power of two, default `1`, e.g. `512 64 8` for Kintex-7).
+More lanes and unrolling make a faster and larger chip. Add `--tiny` for
+standard-cell logic ROMs and streaming `argmax` targeting Tiny Tapeout ASICs.
 
-    python compile.py model.pc out 32 4
+    python compile.py model.pc out 32 4        # L=32, V=4, U=1 (or: 512 64 8)
     cd out
     verilator --binary -Wno-WIDTH --top tb ../tb.v permacast.v \
         --Mdir obj -o sim

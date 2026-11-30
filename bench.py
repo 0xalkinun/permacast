@@ -14,13 +14,14 @@ It needs a C compiler, PyTorch with a GPU, Verilator, Yosys and nextpnr-ecp5.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from math import prod
 from pathlib import Path
 
@@ -454,9 +455,11 @@ RTL_MODELS = [
 
 
 def _synth_xc7(tmp):
-    """Run Yosys XC7 synthesis and return (luts, ffs, ramb36, ramb18, dsp48)."""
+    """Run Yosys XC7 synthesis and return (luts, ffs, ramb36, ramb18, dsp48, ltp)."""
     run('yosys', '-q', '-p',
-        'read_verilog permacast.v; synth_xilinx -family xc7 -top permacast; tee -o stat.txt stat',
+        'read_verilog permacast.v; synth_xilinx -family xc7 -top permacast; '
+        'tee -o stat.txt stat; setattr -mod -unset keep_hierarchy; flatten; '
+        'delete t:FD* t:RAM* t:DSP48* t:SRL*; tee -o ltp.txt ltp',
         cwd=tmp)
     out = (Path(tmp) / 'stat.txt').read_text()
     if '=== design hierarchy ===' in out:
@@ -468,7 +471,10 @@ def _synth_xc7(tmp):
     r36 = grab(r'^\s*(\d+)\s+RAMB36E1\b')
     r18 = grab(r'^\s*(\d+)\s+RAMB18E1\b')
     dsp = grab(r'^\s*(\d+)\s+DSP48E1\b')
-    return luts, ffs, r36, r18, dsp
+    ltp_txt = (Path(tmp) / 'ltp.txt').read_text()
+    m_ltp = re.search(r'Longest topological path in \S+ \(length=(\d+)\)', ltp_txt)
+    ltp = int(m_ltp.group(1)) if m_ltp else -1
+    return luts, ffs, r36, r18, dsp, ltp
 
 
 def run_rtl_bench(paths, lanes=None, vector=None, unroll=None, synth_k7=False, save=None, compare=None):
@@ -513,8 +519,8 @@ def run_rtl_bench(paths, lanes=None, vector=None, unroll=None, synth_k7=False, s
             sps150 = 150e6 / ticks
             rec = {'L': L, 'V': V, 'U': U, 'ticks': ticks, 'sps150': sps150}
             if synth_k7 and 'k7' in p.stem:
-                luts, ffs, r36, r18, dsp = _synth_xc7(tmp)
-                rec.update({'luts': luts, 'ffs': ffs, 'r36': r36, 'r18': r18, 'dsp': dsp})
+                luts, ffs, r36, r18, dsp, ltp = _synth_xc7(tmp)
+                rec.update({'luts': luts, 'ffs': ffs, 'r36': r36, 'r18': r18, 'dsp': dsp, 'ltp': ltp})
             results[p.stem] = rec
             t_str = f'{ticks:,}'
             s_str = f'{round(sps150):,}'
@@ -525,17 +531,127 @@ def run_rtl_bench(paths, lanes=None, vector=None, unroll=None, synth_k7=False, s
             row = [p.stem, f'{L}×{V}×{U}', t_str, s_str]
             if synth_k7:
                 if 'luts' in rec:
-                    row += [f"{rec['luts']:,}", f"{rec['ffs']:,}", f"{rec['r36']}+{rec['r18']}", f"{rec['dsp']}"]
+                    row += [f"{rec['luts']:,}", f"{rec['ffs']:,}", f"{rec['r36']}+{rec['r18']}", f"{rec['dsp']}", f"{rec['ltp']}"]
                 else:
-                    row += ['—', '—', '—', '—']
+                    row += ['—', '—', '—', '—', '—']
             rows.append(row)
     if prev and ratios:
         gm = float(np.exp(np.mean(np.log(ratios))))
-        rows.append(['**geomean**', '', '', f'**{gm:.2f}×**'])
+        rows.append(['**geomean**', '', '', f'**{gm:.2f}×**'] + ([''] * 5 if synth_k7 else []))
     cols = ['Model', 'L×V×U', 'Ticks/step', 'Proj @ 150 MHz']
     if synth_k7:
-        cols += ['LUTs', 'FFs', 'R36+R18', 'DSPs']
+        cols += ['LUTs', 'FFs', 'R36+R18', 'DSPs', 'LTP']
     print(table(cols, rows), end='')
+    if save:
+        Path(save).write_text(json.dumps(results, indent=2) + '\n')
+
+
+TINY_RTL_MODELS = [
+    ROOT / 'models/tiny-16k-v3.pc',
+    ROOT / 'models/chess-tiny-16k.pc',
+    ROOT / 'models/driving-tiny-16k.pc',
+]
+
+
+def _resolve_liberty(liberty=None):
+    if liberty:
+        p = Path(liberty)
+        assert p.is_file(), f'liberty file not found: {p}'
+        return p.resolve()
+    env = os.environ.get('PERMACAST_LIBERTY')
+    if env and Path(env).is_file():
+        return Path(env).resolve()
+    cand = ROOT / 'data/sg13g2_stdcell_typ_1p20V_25C.lib'
+    if cand.is_file():
+        return cand.resolve()
+    raise FileNotFoundError(
+        'SG13G2 liberty file not found; pass --liberty PATH, set PERMACAST_LIBERTY, '
+        'or place sg13g2_stdcell_typ_1p20V_25C.lib in data/'
+    )
+
+
+def _synth_sg13g2(tmp, lib):
+    """Synthesize permacast.v (--tiny) to IHP SG13G2 and return (ffs, seq_um2, comb_um2, total_um2, ltp)."""
+    run('yosys', '-q', '-p',
+        f'read_liberty -lib {lib}; read_verilog -DSYNTHESIS permacast.v; '
+        f'setattr -mod -unset keep_hierarchy; synth -top permacast -flatten; '
+        f'dfflibmap -liberty {lib}; abc -liberty {lib}; opt_clean; '
+        f'tee -o stat.txt stat -liberty {lib}; delete t:sg13g2_df*; tee -o ltp.txt ltp',
+        cwd=tmp)
+    st = (Path(tmp) / 'stat.txt').read_text()
+    m_tot = re.search(r"Chip area for module '\\permacast':\s+([0-9.]+)", st)
+    m_seq = re.search(r'of which used for sequential elements:\s+([0-9.]+)', st)
+    total = float(m_tot.group(1)) if m_tot else 0.0
+    seq = float(m_seq.group(1)) if m_seq else 0.0
+    comb = max(0.0, total - seq)
+    ffs = sum(int(x) for x in re.findall(r'^\s*(\d+)\s+\S+\s+sg13g2_df\S*\b', st, re.M))
+    ltp_txt = (Path(tmp) / 'ltp.txt').read_text()
+    m_ltp = re.search(r'Longest topological path in \S+ \(length=(\d+)\)', ltp_txt)
+    ltp = int(m_ltp.group(1)) if m_ltp else -1
+    return ffs, seq, comb, total, ltp
+
+
+def run_tiny_rtl_bench(paths, liberty=None, save=None, compare=None):
+    """Fast bit-exact Verilator + Yosys/ABC IHP SG13G2 ASIC area/timing loop for compile.py --tiny."""
+    lib = _resolve_liberty(liberty)
+    prev = json.loads(Path(compare).read_text()) if compare else None
+    models = paths or TINY_RTL_MODELS
+
+    # 1. Bit-exact Verilator torture tests in --tiny 1x1 mode
+    def _torture_one(item):
+        name, text, data, seed = item
+        m = Model(text, seed)
+        vec = m.shape[m.input][0] if m.shape[m.input] else 0
+        exp = ''.join(' '.join(map(str, m.step(x))) + '\n' for x in data[:8])
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / 'model.pc').write_text(text)
+            run(sys.executable, ROOT / 'compile.py', 'model.pc', '.', '1', '1', '--tiny', cwd=tdir)
+            run('verilator', '--binary', '-Wno-WIDTH', '-j', '1', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                '--top', 'tb', ROOT / 'tb.v', 'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tdir)
+            (tdir / 'in').write_bytes(encode_inputs(m, data[:8]))
+            run('./obj/sim', '+in=in', '+out=out', f'+seed={seed}', *([f'+vec={vec}'] if vec else []), cwd=tdir)
+            assert (tdir / 'out').read_text() == exp, f'{name}: --tiny RTL differs from ref.py'
+
+    def _measure_one(p):
+        text = p.read_text()
+        m = Model(text)
+        data = inputs(m, 8)
+        vec = m.shape[m.input][0] if m.shape[m.input] else 0
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / 'in').write_bytes(encode_inputs(m, data))
+            run(sys.executable, ROOT / 'compile.py', p.resolve(), '.', '1', '1', '--tiny', cwd=tdir)
+            run('verilator', '--binary', '-Wno-WIDTH', '-j', '1', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                '--top', 'tb', ROOT / 'tb.v', 'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tdir)
+            ticks = int(run('./obj/sim', '+in=in', '+out=out', *([f'+vec={vec}'] if vec else []), cwd=tdir).split()[0])
+            assert (tdir / 'out').read_text() == outputs(text, data), f'{p.stem}: --tiny RTL differs from ref.py'
+            ffs, seq, comb, total, ltp = _synth_sg13g2(tdir, lib)
+            return p.stem, {'ticks': ticks, 'ffs': ffs, 'seq_um2': seq, 'comb_um2': comb, 'total_um2': total, 'ltp': ltp}
+
+    with ThreadPoolExecutor(min(6, len(models) + 4)) as pool:
+        t_futs = [pool.submit(_torture_one, item) for item in _torture_models()]
+        m_futs = [pool.submit(_measure_one, p) for p in models]
+        for f in t_futs:
+            f.result()
+        measured = [f.result() for f in m_futs]
+
+    results, rows, ratios = {}, [], []
+    for name, rec in measured:
+        results[name] = rec
+        tot_s = f"{rec['total_um2']:,.0f}"
+        if prev and name in prev and prev[name]['total_um2'] > 0:
+            ratio = rec['total_um2'] / prev[name]['total_um2']
+            ratios.append(ratio)
+            tot_s = f"{rec['total_um2']:,.0f} ({ratio:.3f}×)"
+        pct2x2 = rec['total_um2'] / 136000.0 * 100.0
+        slot = f"2×2 ({pct2x2:.0f}%)" if pct2x2 <= 75.0 else f"4×2 ({rec['total_um2'] / 272000.0 * 100.0:.0f}%)"
+        rows.append([name, f"{rec['ticks']:,}", f"{rec['ffs']:,}", f"{rec['seq_um2']:,.0f}",
+                     f"{rec['comb_um2']:,.0f}", tot_s, f"{rec['ltp']}", slot])
+    if prev and ratios:
+        gm = float(np.exp(np.mean(np.log(ratios))))
+        rows.append(['**geomean**', '', '', '', '', f'**{gm:.3f}×**', '', ''])
+    print(table(['Model', 'Ticks/step', 'FFs', 'Seq µm²', 'Comb µm²', 'Total µm²', 'LTP', 'Est. TT'], rows), end='')
     if save:
         Path(save).write_text(json.dumps(results, indent=2) + '\n')
 
@@ -547,17 +663,22 @@ if __name__ == '__main__':
     parser.add_argument('--valid', type=Path, help='held-out text to score the models on')
     parser.add_argument('--fast', action='store_true', help='fast bit-exact verify + baseline speed loop')
     parser.add_argument('--rtl', action='store_true', help='fast bit-exact Verilator tick (+ optional XC7 synth) loop')
+    parser.add_argument('--tiny-rtl', action='store_true', help='fast bit-exact Verilator + SG13G2 ASIC area/LTP loop')
+    parser.add_argument('--liberty', type=Path, help='path to SG13G2 .lib for --tiny-rtl')
     parser.add_argument('--vector', type=int, help='override vector lanes for --rtl')
     parser.add_argument('--unroll', type=int, default=None, help='override K-unroll factor for --rtl')
     parser.add_argument('--synth-k7', action='store_true', help='run Yosys XC7 synthesis in --rtl')
     parser.add_argument('--only', choices=['all', 'cpu', 'gpu'], default='all', help='subset for --fast')
-    parser.add_argument('--save', type=Path, help='save JSON speeds from --fast/--rtl')
-    parser.add_argument('--compare', type=Path, help='compare --fast/--rtl against a saved JSON')
+    parser.add_argument('--save', type=Path, help='save JSON metrics from --fast/--rtl/--tiny-rtl')
+    parser.add_argument('--compare', type=Path, help='compare --fast/--rtl/--tiny-rtl against a saved JSON')
     parser.add_argument('--energy', action='store_true', help='measure NVML GPU + RAPL CPU Watts and Joules/step')
     parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
     parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy/--fast')
     parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
     args = parser.parse_args()
+    if args.tiny_rtl:
+        run_tiny_rtl_bench(args.models, liberty=args.liberty, save=args.save, compare=args.compare)
+        sys.exit(0)
     if args.rtl:
         L_override = args.lanes[0] if len(args.lanes) == 1 else None
         run_rtl_bench(args.models, lanes=L_override, vector=args.vector, unroll=args.unroll,

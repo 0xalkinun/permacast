@@ -15,6 +15,10 @@
 // 150, or 200 instantiates MMCME2_BASE (1,200 MHz VCO) and holds reset until
 // locked. Provide active fan airflow across the low-profile heatsink on a desk.
 //
+// Compile first (e.g. 512 64 8 for peak K7 throughput, or 512 16 4 for low-LUT bring-up):
+//   python compile.py models/mingru7-units448-k7.pc out 512 64 8
+//   (writes permacast.v plus mat.hex or split mat0.hex/mat1.hex, 0_c*.hex, 0_ep_*.hex)
+//
 // Build (Yosys + openXC7, inside the folder where compile.py wrote permacast.v):
 //   Language (OUT_LEN=1, OUT_BYTES=1, default):
 //     yosys -p 'read_verilog ../boards/k7-480t.v permacast.v;
@@ -30,9 +34,10 @@
 //       --part_name xc7k480tffg1156-2 --frm_file chip.frames --output_file chip.bit
 //   openFPGALoader -c ft2232 chip.bit
 //
-// Vivado (part xc7k480tffg1156-2): add boards/k7-480t.v, permacast.v, the .hex
-// files, and boards/k7-480t.xdc (plus chip.v if using top_uart), set top as
-// top module, optionally override CLK_MHZ=150 or 200, and generate bitstream.
+// Vivado (part xc7k480tffg1156-2): add boards/k7-480t.v, permacast.v, all generated
+// .hex files (including split mat0.hex/mat1.hex and 0_ep_*.hex), and boards/k7-480t.xdc
+// (plus chip.v if using top_uart), set top as top module, optionally override
+// CLK_MHZ=100/150/200, and generate bitstream.
 
 module k7_clock #(parameter CLK_MHZ = 50) (
     input  clk_in,
