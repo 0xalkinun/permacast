@@ -24,12 +24,15 @@ module chip #(parameter DIVIDE = 434, parameter OUT_LEN = 1, parameter OUT_BYTES
     localparam OUT_BITS  = 8 * OUT_TOTAL;
     localparam GOT_W     = (OUT_LEN > 1) ? $clog2(OUT_LEN) : 1;
     localparam REM_W     = $clog2(OUT_TOTAL + 1);
+    localparam LOW_W     = $clog2(20 * DIVIDE + 1);
+    localparam RWAIT_W   = $clog2(DIVIDE + DIVIDE / 2 + 1);
+    localparam TWAIT_W   = (DIVIDE > 1) ? $clog2(DIVIDE) : 1;
 
     // Receiver. got is high for one cycle when data holds a new byte.
     reg [1:0] line = 3; // rx, brought onto the clock
-    reg [23:0] low = 0; // cycles that rx has been low, up to a break
+    reg [LOW_W-1:0] low = 0; // cycles that rx has been low, up to a break
     wire reset = rst || low == 20 * DIVIDE;
-    reg [15:0] rwait;   // cycles until the middle of the next bit
+    reg [RWAIT_W-1:0] rwait;   // cycles until the middle of the next bit
     reg [3:0] rbit;     // 0 when idle, 1 to 8 for the data bits, 9 for the stop bit
     reg [7:0] data;
     reg got;
@@ -70,9 +73,9 @@ module chip #(parameter DIVIDE = 434, parameter OUT_LEN = 1, parameter OUT_BYTES
         else                assign out_shift = {8'd0, out_buf[OUT_BITS-1:8]};
     endgenerate
 
-    reg [15:0] twait;
+    reg [TWAIT_W-1:0] twait;
     reg [3:0] tbit;     // bits still to send
-    reg [9:0] send;
+    reg [8:0] send;
     assign tx = tbit == 0 || send[0];
     always @(posedge clk) begin
         if (reset) begin
@@ -83,14 +86,14 @@ module chip #(parameter DIVIDE = 434, parameter OUT_LEN = 1, parameter OUT_BYTES
                 if (out_got == OUT_LEN - 1) begin out_got <= 0; out_rem <= OUT_TOTAL; end
                 else out_got <= out_got + 1;
             end else if (tbit == 0 && out_rem != 0) begin
-                send <= {1'b1, out_buf[7:0], 1'b0};
+                send <= {out_buf[7:0], 1'b0};
                 tbit <= 10; twait <= DIVIDE - 1;
                 out_buf <= out_shift;
                 out_rem <= out_rem - 1;
             end
             if (tbit != 0) begin
                 if (twait != 0) twait <= twait - 1;
-                else begin send <= {1'b1, send[9:1]}; tbit <= tbit - 1; twait <= DIVIDE - 1; end
+                else begin send <= {1'b1, send[8:1]}; tbit <= tbit - 1; twait <= DIVIDE - 1; end
             end
         end
     end

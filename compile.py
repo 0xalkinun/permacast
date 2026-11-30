@@ -484,9 +484,9 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 for b2, d2, mm2, ip2 in segs_b:
                     if d1 < b2 or d2 < b1:
                         continue
-                    if d1 == b2 and ip2 and not mm1:
+                    if d1 == b2 and ip2 and (not mm1 or tiny or b1 + 1 < b2):
                         continue
-                    if d2 == b1 and ip1 and not mm2:
+                    if d2 == b1 and ip1 and (not mm2 or tiny or b2 + 1 < b1):
                         continue
                     return False
             return True

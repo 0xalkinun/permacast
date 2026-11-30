@@ -645,7 +645,10 @@ def run_tiny_rtl_bench(paths, liberty=None, save=None, compare=None):
             ratios.append(ratio)
             tot_s = f"{rec['total_um2']:,.0f} ({ratio:.3f}×)"
         pct2x2 = rec['total_um2'] / 136000.0 * 100.0
-        slot = f"2×2 ({pct2x2:.0f}%)" if pct2x2 <= 75.0 else f"4×2 ({rec['total_um2'] / 272000.0 * 100.0:.0f}%)"
+        pct3x2 = rec['total_um2'] / 204000.0 * 100.0
+        slot = (f"2×2 ({pct2x2:.0f}%)" if pct2x2 <= 75.0 else
+                f"3×2 ({pct3x2:.0f}%)" if pct3x2 <= 75.0 else
+                f"4×2 ({rec['total_um2'] / 272000.0 * 100.0:.0f}%)")
         rows.append([name, f"{rec['ticks']:,}", f"{rec['ffs']:,}", f"{rec['seq_um2']:,.0f}",
                      f"{rec['comb_um2']:,.0f}", tot_s, f"{rec['ltp']}", slot])
     if prev and ratios:
