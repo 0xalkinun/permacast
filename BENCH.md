@@ -79,7 +79,7 @@ here matches [ref.py](ref.py) bit for bit.
 
 - **Ticks per step** are bit-exact in Verilator 5.052 (`compile.py` with shared vector-lane multipliers and small-depth ROM/RAM bank packing).
 - **LUTs, FFs, `RAMB36E1`, and `DSP48E1`** are post-synthesis counts from Yosys 0.66 (`synth_xilinx -family xc7`, out of 298,600 LUTs, 597,200 FFs, 955 `RAMB36E1`, 1,920 `DSP48E1`).
-- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up (`#6` / `#7`). At 150 MHz, all three K7 flagships beat both 1-core `cpu.c` and 1-stream RTX 3090 (while losing to 1,024-stream GPU throughput by ~30–42×).
+- Place-and-route Fmax and real hardware speed will be recorded here once the `YZCA-00338` board is brought up. At 150 MHz, all three K7 flagships beat both 1-core `cpu.c` and 1-stream RTX 3090 (while losing to 1,024-stream GPU throughput by ~30–42×).
 
 | Task | Model | Matrix × Vector | Ticks/step | Projected @ 150 MHz | vs. 1-core CPU / 1-stream GPU | LUTs | Flip-flops | `RAMB36E1` | `DSP48E1` |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
@@ -111,7 +111,7 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 
 - **GPU (measured, NVML):** NVIDIA GeForce RTX 3090 board energy read directly from the hardware cumulative millijoule accumulator (`nvmlDeviceGetTotalEnergyConsumption` via `ctypes` on `libnvidia-ml.so.1`, zero external packages) over an uninterrupted 3.0 s CUDA Graph window (`allow_tf32 = False`, after 0.5 s steady-state warmup, bit-exact verified against [ref.py](ref.py)). True P8 idle is ~24.5 W (~110 W once a CUDA context is active).
 - **CPU (Intel RAPL, ready in `bench.py --energy`):** Reads `/sys/class/powercap/intel-rapl:0/energy_uj` (package) and `intel-rapl:0:0/energy_uj` (core) with wrap-around handling when readable. On this host `energy_uj` is `0400 root`, so CPU Watts/Joule rows are left unmeasured (`—`) rather than estimated—run `sudo python3 bench.py --energy ...` (or grant read access) to populate them.
-- **FPGA (awaiting physical XC7K480T):** Wall/rail Watts and Joules/step will be measured and added here once the `YZCA-00338` board arrives (`#6` / `#8`).
+- **FPGA (awaiting physical XC7K480T):** Wall/rail Watts and Joules/step will be measured and added here once the `YZCA-00338` board arrives.
 
 | Task | Model | GPU 1-stream W | GPU 1-stream s/s | GPU 1-stream J/step | GPU 1-stream s/J | GPU 1,024 W | GPU 1,024 s/s | GPU 1,024 J/step | GPU 1,024 s/J |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -129,4 +129,4 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Driving | `driving-gf180` | 163.6 W | 2,470 | 66.23 mJ | 15 | 362.1 W | 787,080 | 460.1 µJ | 2,173 |
 | Driving | `driving-k7` | 181.9 W | 1,450 | **125.41 mJ** | 8 | 360.0 W | 264,948 | **1.36 mJ** | 736 |
 
-*(Honest takeaway: At 1 stream—the real-time single-agent regime—an RTX 3090 burns **68–129 mJ/step** across the K7 flagships (`8–15 steps/J`). At 1,024 streams, however, the same RTX 3090 amortizes its ~360–374 W draw down to **0.95–1.53 mJ/step** (`654–1,051 steps/J`), which will rival or beat a ~15–20 W 28 nm Kintex-7 FPGA on batched energy per step. Winning batched energy decisively is why the roadmap targets custom mask-ROM silicon beyond the K7 FPGA proof.)*
+*(Honest takeaway: At 1 stream—the real-time single-agent regime—an RTX 3090 burns **68–129 mJ/step** across the K7 flagships (`8–15 steps/J`). At 1,024 streams, however, the same RTX 3090 amortizes its ~360–374 W draw down to **0.95–1.53 mJ/step** (`654–1,051 steps/J`), which will rival or beat a ~15–20 W 28 nm Kintex-7 FPGA on batched energy per step. Winning batched energy decisively requires custom mask-ROM silicon beyond a 28 nm FPGA.)*
