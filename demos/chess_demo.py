@@ -379,7 +379,7 @@ def render_pgn_mp4(runner, score_model, pgn_path, out_mp4, sf_path=None, preview
 
         # 3. Right telemetry panel
         draw.text((PX, 24), f'PERMACAST  /  {runner.model_path.stem}', fill=(245, 250, 255), font=fonts['title'])
-        draw.text((PX, 56), f'{rom_bits / 1e6:.2f}M ROM bits · 3-bit integer circuit · ZERO TREE SEARCH',
+        draw.text((PX, 56), f'{rom_bits / 1e6:.2f}M ROM bits · bit-exact integer circuit · ZERO TREE SEARCH',
                   fill=(145, 168, 190), font=fonts['mono'])
         draw.text((PX, 78), f'1 forward pass = 1 move · {runner.label}', fill=(115, 140, 165), font=fonts['mono_xs'])
 
@@ -424,10 +424,16 @@ def render_pgn_mp4(runner, score_model, pgn_path, out_mp4, sf_path=None, preview
             draw.text((mx, my), txt, fill=(245, 250, 255) if is_last else (180, 194, 210), font=fonts['mono'])
 
         # Footer speed & honesty line
-        draw.text((PX, 666), 'K7 512x64x8: 48,670 moves/s @ 150 MHz (20.5 us/move) · zero DRAM',
-                  fill=(130, 152, 174), font=fonts['mono_xs'])
-        draw.text((PX, 686), '40-game Elo benchmark: 1W-11D-28L vs SF-19 1700 · 38W-2D-0L vs random',
-                  fill=(110, 130, 150), font=fonts['mono_xs'])
+        if runner.model_path.stem == 'chess-k7':
+            draw.text((PX, 666), 'K7 512x64x8: 48,670 moves/s @ 150 MHz (20.5 us/move) · zero DRAM',
+                      fill=(130, 152, 174), font=fonts['mono_xs'])
+            draw.text((PX, 686), '40-game Elo benchmark: 1W-11D-28L vs SF-19 1700 · 38W-2D-0L vs random',
+                      fill=(110, 130, 150), font=fonts['mono_xs'])
+        else:
+            draw.text((PX, 666), 'Standalone SPEC.md integer circuit · zero tree search · zero external DRAM',
+                      fill=(130, 152, 174), font=fonts['mono_xs'])
+            draw.text((PX, 686), 'Verified bit-exact against ref.py · see BENCH.md & GOLF.md for benchmarks',
+                      fill=(110, 130, 150), font=fonts['mono_xs'])
         return np.asarray(img)
 
     out_mp4.parent.mkdir(parents=True, exist_ok=True)

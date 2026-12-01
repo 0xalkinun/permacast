@@ -266,7 +266,7 @@ def main():
                     port=args.port, tap=args.tap, serial=args.serial, baud=args.baud) as runner:
             rom_bits = sum(prod(runner.model.shape[n]) * bits(*runner.model.range[n])
                            for n in runner.model.const)
-            sub = f'{rom_bits / 1e6:.2f}M ROM bits · 3-bit integer circuit · zero external DRAM'
+            sub = f'{rom_bits / 1e6:.2f}M ROM bits · bit-exact integer circuit · zero external DRAM'
             for seg, st, ln, lbl in clips:
                 print(f'Decoding {seg} [{st}:{st + ln}]...', flush=True)
                 xs_i8, gray_vis, rgb, dx, dy, dz, vis_start = decode_segment_window(seg, st, ln)
@@ -277,8 +277,12 @@ def main():
                 zero_mae = float(np.abs(gt_cm).mean())
                 mae1 = float(np.abs(preds[:, 1] - gt_cm[:, 1]).mean())
                 mae3 = float(np.abs(preds[:, 5] - gt_cm[:, 5]).mean())
-                speed_txt = (f'Live FPGA: {runner.steps_per_sec:,.1f} fps' if args.backend in ('jtag', 'uart')
-                             else f'K7 512x64x8: 42,123 fps @ 150 MHz (2,106x RT) · CPU: {runner.steps_per_sec:,.0f} fps')
+                if args.backend in ('jtag', 'uart'):
+                    speed_txt = f'Live FPGA: {runner.steps_per_sec:,.1f} fps'
+                elif args.model.stem == 'driving-k7-v2':
+                    speed_txt = f'K7 512x64x8: 42,123 fps @ 150 MHz (2,106x RT) · CPU: {runner.steps_per_sec:,.0f} fps'
+                else:
+                    speed_txt = f'CPU (cpu.c): {runner.steps_per_sec:,.0f} fps · bit-exact vs ref.py'
                 print(f'  {lbl}: MAE={clip_mae:.1f} cm (1s={mae1:.1f}, 3s={mae3:.1f}) vs straight={zero_mae:.1f} cm', flush=True)
                 meta = {
                     'model': args.model.stem,

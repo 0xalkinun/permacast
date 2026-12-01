@@ -1,6 +1,6 @@
 """Measure the chips the compiler makes, against the CPU and GPU baselines.
 
-python bench.py model.pc ... [--lanes n ...] [--valid text]    writes BENCH.md
+python bench.py model.pc ... [--lanes n ...] [--valid text] [--write-bench]
 
 Each model is scored on held-out text, if given, and compiled once for each
 number of matrix lanes, with the compiler's vector lanes. A circuit is measured
@@ -278,14 +278,18 @@ def measure_model(path, valid):
             quality, *(f'{round(n):,}' for n in (max(speeds), alone, together))]
 
 
+def _nextpnr_bin():
+    nextpnr = ROOT / '.venv/bin/nextpnr-ecp5'
+    return str(nextpnr) if nextpnr.is_file() else 'nextpnr-ecp5'
+
+
 def measure_chip(path, lanes, vector, unroll=1):
     """The speed and size of a model's chip, with its matrix and vector lanes."""
     text = path.read_text()
     model = Model(text)
     data = inputs(model, 8)
     vec = model.shape[model.input][0] if model.shape[model.input] else 0
-    nextpnr = ROOT / '.venv/bin/nextpnr-ecp5'
-    nextpnr_bin = str(nextpnr) if nextpnr.is_file() else 'nextpnr-ecp5'
+    nextpnr_bin = _nextpnr_bin()
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'in').write_bytes(encode_inputs(model, data))
         cmd = [sys.executable, ROOT / 'compile.py', path.resolve(), '.', str(lanes), str(vector)]
@@ -459,12 +463,12 @@ def run_fast_bench(paths, only='all', streams=STREAMS, save=None, compare=None):
                 rec['gpu_b'] = gpu.speed(text, gb_steps, streams) * streams
             results[p.stem] = rec
 
-            def fmt(key):
+            def fmt(key, rec=rec, stem=p.stem):
                 if key not in rec:
                     return '—'
                 val = rec[key]
-                if prev and p.stem in prev and key in prev[p.stem] and prev[p.stem][key] > 0:
-                    ratio = val / prev[p.stem][key]
+                if prev and stem in prev and key in prev[stem] and prev[stem][key] > 0:
+                    ratio = val / prev[stem][key]
                     ratios[key].append(ratio)
                     return f'{round(val):,} ({ratio:.2f}×)'
                 return f'{round(val):,}'
@@ -763,7 +767,7 @@ if __name__ == '__main__':
                      'better.', '  ') if args.valid else '')
         + paragraph(f"- **CPU steps per second** are for `cpu.c` built with GCC {version('cc', '--version')}, "
                     f'on one core of the {processor()}, the best of three runs of {STEPS:,} steps.', '  ')
-        + paragraph(f'- **GPU steps per second** are for `gpu.py` with PyTorch {torch.__version__.split("+")[0]} on '
+        + paragraph(f'- **GPU steps per second** are for `gpu.py` (CUDA C codegen / PyTorch {torch.__version__.split("+")[0]}) on '
                     f'an {torch.cuda.get_device_name()}: one stream, and {STREAMS:,} streams together.', '  ')
         + '\n' + table(['Model', 'SHA-256', 'ROM, bits', 'RAM, bits', 'Bits per byte', 'CPU steps per second',
                         'GPU steps per second', f'GPU, {STREAMS:,} streams'], models)
@@ -772,7 +776,7 @@ if __name__ == '__main__':
                     f"{version('verilator', '--version')}.", '  ')
         + paragraph('- **Clock, logic cells, flip-flops, block RAMs and multipliers** are for a Lattice '
                     f"ECP5-85F, built with Yosys {version('yosys', '-V')} and nextpnr "
-                    f"{version('nextpnr-ecp5', '--version')} at seed 1.", '  ')
+                    f"{version(_nextpnr_bin(), '--version')} at seed 1.", '  ')
         + '\n' + table(['Model', 'Matrix lanes', 'Vector lanes', 'Ticks per step', 'Clock, MHz', 'Steps per second',
                         'Logic cells', 'Flip-flops', 'Block RAMs', 'Multipliers'], chips))
     if args.write_bench:

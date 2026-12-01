@@ -1,5 +1,7 @@
 # Permacast
 
+[![test](https://github.com/0xalkinun/permacast/actions/workflows/test.yml/badge.svg)](https://github.com/0xalkinun/permacast/actions/workflows/test.yml)
+
 Permacast is an open-source compiler that turns a trained neural network into a
 chip that *is* that model. The weights are built into the chip as read-only
 memory, so there is no external memory and nothing to load. Each model is
@@ -44,14 +46,16 @@ short program of integer operations.
 | [demos](demos) | Driving road-overlay MP4 and interactive/Stockfish chess demos (CPU or live FPGA) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
-| [bench.py](bench.py) | Measures chips against CPU and GPU baselines, into [BENCH.md](BENCH.md) |
+| [bench.py](bench.py) | Measures chips against CPU and GPU baselines (`--write-bench` for [BENCH.md](BENCH.md)) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation
-needs [Verilator](https://verilator.org). Dataset extraction for chess and
-driving additionally uses `pyarrow` and `ffmpeg`. FPGA synthesis uses
-[Yosys](https://yosyshq.net/yosys) and [nextpnr](https://github.com/YosysHQ/nextpnr).
+needs [Verilator](https://verilator.org) (plus optional `iverilog` for
+Verilog-2005 lint). Dataset extraction for chess and driving uses `pyarrow`
+and `ffmpeg`; [demos](demos) additionally use `Pillow` and `python-chess`.
+FPGA synthesis uses [Yosys](https://yosyshq.net/yosys) and
+[nextpnr](https://github.com/YosysHQ/nextpnr).
 
 ## Test
 
@@ -113,10 +117,20 @@ JTAG byte bridge paired with [k7_jtag.py](boards/k7_jtag.py), plus optional
 UART), though neither has been tried on physical hardware yet.
 
     python host.py /dev/ttyUSB1 model.pc
-    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0   # GF180MCU 1T mask-ROM (GDSII/LEF/LIB/SPICE)
     python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
     python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
     python boards/k7_jtag.py --verify models/driving-k7-v2.pc --data data/driving-valid.bin --steps 100
+
+## Open silicon
+
+For standard-cell ASICs (Tiny Tapeout IHP SG13G2 130 nm), compile with `--tiny`
+and wrap with [boards/tt-ihp.v](boards/tt-ihp.v). For megabit `wafer.space`
+GF180MCU chips, [boards/gf180_rom.py](boards/gf180_rom.py) turns any compiled
+`.hex` weight bank directly into a 1T diffusion-programmed NOR mask-ROM macro
+(GDSII, SPICE, LEF, Liberty, and Verilog):
+
+    python compile.py models/chess-tiny-16k.pc out 1 1 --tiny
+    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0
 
 ## Demos
 

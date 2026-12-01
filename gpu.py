@@ -479,7 +479,7 @@ def _gen_cuda_source(m, stages, cvec_off, mat_meta, rand_offsets, rand_adv_off, 
                 s1.append('  __syncthreads();')
                 s1.append('  const int32_t *sa32 = (const int32_t *)smem_a;')
                 tot_rows = sum(mat_meta[wn][2] for _, wn, _ in grp)
-                mask_expr = f'(0xfu << (tid & 28))' if tpr_1 == 4 else '((tid & 16) ? 0xffff0000u : 0x0000ffffu)'
+                mask_expr = '(0xfu << (tid & 28))' if tpr_1 == 4 else '((tid & 16) ? 0xffff0000u : 0x0000ffffu)'
                 s1.append(f'  const int grp_id = gtid >> {tpr_shift}, grp_str = gstr >> {tpr_shift}, lane = tid & {tpr_1 - 1};')
                 s1.append(f'  const uint32_t gmask = {mask_expr};')
                 s1.append(f'  for (int gr = grp_id; gr < {tot_rows}; gr += grp_str) {{')
@@ -1119,11 +1119,11 @@ __global__ void k_b_out(BPtrs P, int32_t *first_out) {{
             b_calls.append('k_b_next_out<<<(B + 255) / 256, 256, 0, stream>>>(P, tmp, first_out, B);')
         else:
             thr_n = min(256, max(32, (max_state + 31) & ~31))
-            lines = [f'__global__ void k_b_next_out(BPtrs P, int32_t *tmp, int32_t *first_out, int B) {{',
+            lines = ['__global__ void k_b_next_out(BPtrs P, int32_t *tmp, int32_t *first_out, int B) {',
                      f'    int s = blockIdx.y; int e = blockIdx.x * {thr_n} + threadIdx.x;']
             if not out_already:
                 lines.append(f'    if (s == 0 && blockIdx.x == 0 && first_out && threadIdx.x < {out_len}) first_out[threadIdx.x] = (int32_t)P.v{out_vi}[threadIdx.x];')
-            lines.append(f'    if (s >= B) return;')
+            lines.append('    if (s >= B) return;')
             for h, src in next_items:
                 n = val_len[h]
                 hvi = b_val_idx[h]
@@ -1667,4 +1667,7 @@ def _energy_pytorch(text, streams=1, seconds=3.0, warmup=0.5, nvml=None):
 
 
 if __name__ == '__main__':
+    if any(a in ('-h', '--help') for a in sys.argv[1:]) or len(sys.argv) < 2:
+        print('usage: python gpu.py model.pc [streams]')
+        sys.exit(0 if any(a in ('-h', '--help') for a in sys.argv[1:]) else 2)
     print(f'{speed(open(sys.argv[1]).read(), 2000, *map(int, sys.argv[2:])):,.0f} steps per second')

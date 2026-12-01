@@ -862,7 +862,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             h0, h1 = mat_hex.replace('.hex', '0.hex'), mat_hex.replace('.hex', '1.hex')
             memories.append(f'    reg [{mat_w - 1}:0] mat_m0 [0:{m_half - 1}], mat_q0;')
             memories.append(f'    reg [{mat_w - 1}:0] mat_m1 [0:{m_rem - 1}], mat_q1;')
-            memories.append(f'    reg mat_hi;')
+            memories.append('    reg mat_hi;')
             memories.append(f'    reg [{mat_w - 1}:0] mat_d;')
             memories.append(f'    initial begin $readmemh("{h0}", mat_m0); $readmemh("{h1}", mat_m1); end')
             reads.append(
@@ -971,9 +971,9 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             + f'    wire [{s_ib - 1}:0] s_idx = {s_i}[{s_ib - 1}:0];\n'
             + f'    wire s_better = (s_idx == 0) || (s_{stream["target"]} > s_best);\n'
             + f'    wire [{s_ib - 1}:0] s_win = s_better ? s_idx : s_ix;\n'
-            + f'    always @(posedge clk) begin\n'
+            + '    always @(posedge clk) begin\n'
             + f'        if (put[{RD + 2}] && op == {stream_op}) begin s_best <= s_better ? s_{stream["target"]} : s_best; s_ix <= s_win; end\n'
-            + f'    end\n'
+            + '    end\n'
         )
     in_block = ''
     in_slot = slot[in_vec] if vec_in else None
@@ -1015,7 +1015,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             f'    // Streaming input projection ({in_r} x {in_n}, {wm}-bit weights): accumulates directly into m_r{in_bank}.',
             f'    reg [{in_bits - 1}:0] in_idx;',
             f"    wire in_done = in_idx == {in_bits}'d{in_n};",
-            f'    wire in_take = ready && start;',
+            '    wire in_take = ready && start;',
             f'    wire [{in_r * wm - 1}:0] sin_col = rom_stream_in(in_idx[{in_jb - 1}:0]);',
         ]
         bin_in = m.range[m.input] == (0, 1)
@@ -1201,7 +1201,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             shift_lines += [
                 f'            for (sr_k = 0; sr_k < {bd - 1}; sr_k = sr_k + 1) m_r{b}[sr_k] <= m_r{b}[sr_k + 1];',
                 f'            m_r{b}[{bd - 1}] <= sr_in_{b};',
-                f'        end',
+                '        end',
             ]
             if ip_ops:
                 ip_cond = ' || '.join(f'op == {i}' for i in ip_ops)
@@ -1939,6 +1939,9 @@ endmodule
 
 
 if __name__ == '__main__':
+    if any(a in ('-h', '--help') for a in sys.argv[1:]) or len([a for a in sys.argv[1:] if a != '--tiny']) < 2:
+        print('usage: python compile.py model.pc out [matrix lanes [vector lanes [unroll]]] [--tiny]')
+        sys.exit(0 if any(a in ('-h', '--help') for a in sys.argv[1:]) else 2)
     args = [a for a in sys.argv[1:] if a != '--tiny']
     tiny = '--tiny' in sys.argv[1:]
     model, out = Model(open(args[0]).read()), Path(args[1])
