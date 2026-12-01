@@ -16,9 +16,9 @@ including the ones we lose.
 Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
 compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
 
-- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7 and **0.104 mm²** (`2×2`) / **0.121 mm²** (`2.730 bpb`, `3×2`) on 130 nm Tiny Tapeout silicon.
-- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search) and **0.066 mm²** (`2×2 @ 49%`) on 130 nm Tiny Tapeout silicon.
-- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD) and **0.100 mm²** (`64.3 cm`, `2×2 @ 73%`) on 130 nm Tiny Tapeout silicon.
+- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**.
+- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `68.7%` util, `1.84 mW`, `236 nJ/move`)**.
+- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**.
 
 See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, and 130 nm ASIC measurements.
 
@@ -115,13 +115,13 @@ UART), though neither has been tried on physical hardware yet.
     python host.py /dev/ttyUSB1 model.pc
     python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
     python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
-    python boards/k7_jtag.py --verify models/driving-k7.pc --data data/driving-valid.bin --steps 100
+    python boards/k7_jtag.py --verify models/driving-k7-v2.pc --data data/driving-valid.bin --steps 100
 
 ## Demos
 
 Both demos verify bit-exactness against [ref.py](ref.py) and run on `cpu.c`/`ref.py` today or a live Kintex-7 over JTAG (`--backend jtag`) / UART (`--backend uart`):
 
-    python demos/driving_demo.py models/driving-k7.pc -o out/driving-k7-demo.mp4
+    python demos/driving_demo.py models/driving-k7-v2.pc -o out/driving-k7-demo.mp4
     python demos/chess_demo.py models/chess-k7.pc --play --color white
     python demos/chess_demo.py models/chess-k7.pc --vs-stockfish /path/to/stockfish --elo 1700 \
         --save-pgn out/chess-k7.pgn --render-mp4 out/chess-k7-demo.mp4

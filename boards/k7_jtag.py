@@ -5,7 +5,7 @@ server on 127.0.0.1:6666), then run:
 
     python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
     python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
-    python boards/k7_jtag.py --verify models/driving-k7.pc --data data/driving-valid.bin --steps 100
+    python boards/k7_jtag.py --verify models/driving-k7-v2.pc --data data/driving-valid.bin --steps 100
 
 Protocol (16-bit DR scan on IR=0x02 / USER1):
   Host -> FPGA: bit 15 reset, bit 14 tx_valid, bit 13 rx_ack, bits 7:0 byte

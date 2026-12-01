@@ -111,24 +111,22 @@ here matches [ref.py](ref.py) bit for bit.
 | Driving | `driving-k7` | 512 × 16 × 4 | 6,873 | 21,825 fps | 1.32× / 1.26× | 87,485 | 41,574 | 670 | 35 | — |
 | Driving | `driving-k7-v2` | **512 × 64 × 8** | **3,561** | **42,123 fps** | **2.62× / 2.45×** | 171,918 | 70,485 | 657 (+13 R18) | 135 | **21** |
 
-## Tiny Tapeout ASIC (IHP SG13G2 130 nm, Post-Synthesis)
+## Tiny Tapeout ASIC (IHP SG13G2 130 nm — Physical GDSII Signoff)
 
-- Synthesized with Yosys 0.66 + ABC (`-DSYNTHESIS`, flattened, `sg13g2_stdcell_typ_1p20V_25C.lib`, reproducible via `python bench.py --tiny-rtl`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register sequential RAMs including streaming input + in-place matmul RAM reuse + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax) and [boards/tt-ihp.v](boards/tt-ihp.v) (`tt_um_permacast`, with tightened counter widths in [chip.v](chip.v)).
-- All builds verified bit-exact against `ref.py` in Verilator. On IHP SG13G2 Tiny Tapeout, a `2 × 2` (4-tile) slot provides ~136,000 µm², `3 × 2` provides ~204,000 µm², and `4 × 2` (8-tile) provides ~272,000 µm² core area. All three first-class tasks now have verified models that fit inside a `2 × 2` slot with full UART (`48.5%–76.3%` post-synthesis density), alongside higher-accuracy `3 × 2` champions (`58.6%–59.5%`).
+- **Hardened end-to-end to tapeout-ready GDSII** using LibreLane 3.0.17 (`tt-support-tools`, `ihp-sg13g2` PDK, `CLOCK_PERIOD = 20 ns` / 50 MHz, `RUN_KLAYOUT_DRC = 1`) from `compile.py --tiny` (`1 × 1` combinational logic ROMs + single-stage `RD=1` read + circular shift-register RAMs + in-place matmul RAM reuse + fused store-engine epilogues with shared lane/epilogue multiplier + streaming input/argmax) wrapped in [boards/tt-ihp.v](boards/tt-ihp.v) (`tt_um_permacast`) + [chip.v](chip.v) (115200-baud UART at `DIVIDE = 434`).
+- **Physical tile truth vs. Yosys synthesis:** Actual Tiny Tapeout IHP SG13G2 usable core areas are **`126,685 µm²`** (`2 × 2`, `0.132 mm²` die), **`193,261 µm²`** (`3 × 2`, `0.200 mm²` die), and **`259,837 µm²`** (`4 × 2`, `0.268 mm²` die). Post-CTS/resizer physical area expands **`1.31–1.36×`** over raw Yosys `-flatten` synthesis (primarily one `sg13g2_tiehi` per `sg13g2_dfrbpq_1` FF plus `sg13g2_dlygate4sd3_1` hold delay buffers on shift-register `Q→D` chains). Consequently, `chess-tiny-16k` physically closes **`2 × 2`** cleanly (`68.7%` util), while `driving-tiny-16k-2x2` and `tiny-16k-2x2` (whose raw Yosys areas looked `2 × 2`) physically require **`3 × 2`** (`69.3%` and `72.9%`), and the higher-accuracy `driving-tiny-16k-v2` and `tiny-16k-v4` champions close **`4 × 2`** (`62.3%` and `64.0%`).
+- **Signoff & gate-level verification:** All five GDSII builds pass **0 KLayout DRC, 0 Magic DRC, 0 Netgen LVS, 0 Antenna, and 0 setup/hold/slew/cap violations** across all three PVT corners (`slow 1.08V 125°C`, `typ 1.20V 25°C`, `fast 1.32V -40°C`). Every final post-layout gate-level netlist (`tt_um_permacast.nl.v`, 12.8k–24.1k cells) is additionally simulated in Verilator from randomized 0/1 flip-flop power-up states over real 115200-baud UART and verified **bit-exact against [ref.py](ref.py)**.
+- **OpenSTA power & compute energy** are measured post-layout at 50 MHz (`typ 1.20V 25°C`); core compute steps/s and nJ/step reflect the compute core at 50 MHz (`50e6 / ticks`, while host-driven 115200-baud UART is I/O-bound unless clocked faster or paired with SPI/parallel I/O). Raw Yosys pre-P&R area regression remains reproducible in seconds via `python bench.py --tiny-rtl`.
 
-| Task | Build | Ticks/step | Flip-flops | Sequential area, µm² | Total area, µm² | Est. TT IHP slot |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| Language | `tiny-16k-v3` (standard `1 × 1`) | 5,499 | 10,274 | 503,311 | 792,008 | >24 tiles (does not fit) |
-| Language | `tiny-16k-v4` (`--tiny 1 × 1`, core) | 5,962 | 1,047 | 51,291 | **109,644** | **`3 × 2`** (~54% density) |
-| Language | `tiny-16k-v4` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 5,962 | 1,195 | 58,542 | **121,380** | **`3 × 2`** (~60% density) |
-| Language | `tiny-16k-2x2` (`--tiny 1 × 1`, core) | 5,119 | 819 | 40,122 | **92,103** | **`2 × 2`** (~68% density) |
-| Language | `tiny-16k-2x2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 5,119 | 967 | 47,372 | **103,807** | **`2 × 2`** (~76% density) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1`, core) | 6,434 | 387 | 18,959 | **59,458** | **`2 × 2`** (~44% density) |
-| Chess | `chess-tiny-16k` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 6,434 | 469 | 22,976 | **65,984** | **`2 × 2`** (~49% density) |
-| Driving | `driving-tiny-16k-v2` (`--tiny 1 × 1`, core) | 1,482 | 872 | 42,718 | **105,061** | **`3 × 2`** (~52% density) |
-| Driving | `driving-tiny-16k-v2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,482 | 1,046 | 51,242 | **119,497** | **`3 × 2`** (~59% density) |
-| Driving | `driving-tiny-16k-2x2` (`--tiny 1 × 1`, core) | 1,150 | 650 | 31,843 | **85,449** | **`2 × 2`** (~63% density) |
-| Driving | `driving-tiny-16k-2x2` (`--tiny 1 × 1` + `tt-ihp.v` UART) | 1,150 | 824 | 40,367 | **99,612** | **`2 × 2`** (~73% density) |
+| Task | Model | TT IHP Slot | Die / Core | Post-Route StdCell (Util) | Cells (FFs) | Fmax (slow / typ) | Power @ 50 MHz | Core @ 50 MHz | Energy/step (Steps/J) | DRC / LVS / GL-Sim |
+| --- | --- | :---: | --- | --- | --- | --- | ---: | ---: | --- | :---: |
+| Chess | `chess-tiny-16k` | **`2 × 2`** | `0.132 mm²` (`126.7k µm²`) | `87,057 µm²` (**68.7%**) | `6,839` (`487` FF) | **81.9 / 128.2 MHz** | **1.84 mW** (`3.0 µW` lk) | `7,771` moves/s | **236.2 nJ** (**4.23M/J**) | **0 / 0 / bit-exact ✅** |
+| Driving | `driving-tiny-16k-2x2` | **`3 × 2`** | `0.200 mm²` (`193.3k µm²`) | `133,973 µm²` (**69.3%**) | `9,818` (`839` FF) | **73.4 / 116.7 MHz** | **3.27 mW** (`4.6 µW` lk) | **43,478** fps | **75.2 nJ** (**13.29M/J**) | **0 / 0 / bit-exact ✅** |
+| Language | `tiny-16k-2x2` | **`3 × 2`** | `0.200 mm²` (`193.3k µm²`) | `140,841 µm²` (**72.9%**) | `9,748` (`986` FF) | **72.3 / 112.9 MHz** | **4.44 mW** (`4.4 µW` lk) | `9,768` B/s | **454.6 nJ** (**2.20M/J**) | **0 / 0 / bit-exact ✅** |
+| Driving | `driving-tiny-16k-v2` | **`4 × 2`** | `0.268 mm²` (`259.8k µm²`) | `161,935 µm²` (**62.3%**) | `11,535` (`1,063` FF) | **63.3 / 101.2 MHz** | **4.04 mW** (`7.3 µW` lk) | **33,738** fps | **119.8 nJ** (**8.35M/J**) | **0 / 0 / bit-exact ✅** |
+| Language | `tiny-16k-v4` | **`4 × 2`** | `0.268 mm²` (`259.8k µm²`) | `166,397 µm²` (**64.0%**) | `10,948` (`1,214` FF) | **62.5 / 98.0 MHz** | **5.31 mW** (`7.1 µW` lk) | `8,386` B/s | **633.2 nJ** (**1.58M/J**) | **0 / 0 / bit-exact ✅** |
+
+*(Pre-P&R Yosys baseline for comparison: standard non-`--tiny` `tiny-16k-v3` required `792,008 µm²` and `10,274` FFs (`>24` tiles, does not fit); `--tiny` cuts sequential area by ~10× and brings all three domains cleanly into `2 × 2`–`4 × 2` physical silicon.)*
 
 ## Energy Baselines (Watts & Joules/step)
 
@@ -156,4 +154,4 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Driving | `driving-gf180-v4` | 175.5 W | 37,618 | 4.67 mJ | 214 | 321.0 W | 5,582,851 | 57.5 µJ | 17,392 |
 | Driving | `driving-k7-v2` | 193.7 W | 18,196 | **10.64 mJ** | 94 | 334.4 W | 1,785,204 | **187.3 µJ** | 5,339 |
 
-*(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom mask-ROM silicon beyond an FPGA.)*
+*(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom silicon beyond an FPGA—and on our hardened 130 nm IHP SG13G2 logic-ROM ASICs above, post-layout OpenSTA already beats the 1,024-stream RTX 3090 by **35–97×** on energy per step (`75.2 nJ` vs `6.7 µJ` on `driving-tiny-16k-2x2`, `236.2 nJ` vs `22.9 µJ` on `chess-tiny-16k`, `633.2 nJ` vs `22.2 µJ` on `tiny-16k-v4`) and beats 1-stream RTX 3090 by **1,610–21,700×**!)*

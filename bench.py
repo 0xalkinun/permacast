@@ -645,11 +645,15 @@ def run_tiny_rtl_bench(paths, liberty=None, save=None, compare=None):
             ratio = rec['total_um2'] / prev[name]['total_um2']
             ratios.append(ratio)
             tot_s = f"{rec['total_um2']:,.0f} ({ratio:.3f}×)"
-        pct2x2 = rec['total_um2'] / 136000.0 * 100.0
-        pct3x2 = rec['total_um2'] / 204000.0 * 100.0
-        slot = (f"2×2 ({pct2x2:.0f}%)" if pct2x2 <= 75.0 else
-                f"3×2 ({pct3x2:.0f}%)" if pct3x2 <= 75.0 else
-                f"4×2 ({rec['total_um2'] / 272000.0 * 100.0:.0f}%)")
+        # Calibrated against real LibreLane IHP SG13G2 physical GDSII signoff:
+        # usable core areas are 126,685 (2x2), 193,261 (3x2), 259,837 um2 (4x2),
+        # and post-CTS/resizer (+UART) expands core-only Yosys area by ~1.34x.
+        est_pr = (rec['total_um2'] + 8000.0) * 1.34
+        pct2x2 = est_pr / 126685.0 * 100.0
+        pct3x2 = est_pr / 193261.0 * 100.0
+        slot = (f"2×2 (~{pct2x2:.0f}%)" if pct2x2 <= 74.0 else
+                f"3×2 (~{pct3x2:.0f}%)" if pct3x2 <= 74.0 else
+                f"4×2 (~{est_pr / 259837.0 * 100.0:.0f}%)")
         rows.append([name, f"{rec['ticks']:,}", f"{rec['ffs']:,}", f"{rec['seq_um2']:,.0f}",
                      f"{rec['comb_um2']:,.0f}", tot_s, f"{rec['ltp']}", slot])
     if prev and ratios:

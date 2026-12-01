@@ -1,7 +1,7 @@
 """Render a zero-explanation road-overlay MP4 for a Permacast driving model.
 
-python demos/driving_demo.py [models/driving-k7.pc] [-o driving_demo.mp4]
-python demos/driving_demo.py models/driving-k7.pc --backend jtag -o k7_driving.mp4
+python demos/driving_demo.py [models/driving-k7-v2.pc] [-o driving_demo.mp4]
+python demos/driving_demo.py models/driving-k7-v2.pc --backend jtag -o k7_driving.mp4
 
 Decodes full-resolution (1164x874, 20 Hz) unseen highway validation routes from
 comma2k19 (Chunk_1.zip), feeds the exact 32x16 signed int8 road ROI (512 bytes)
@@ -227,7 +227,7 @@ def draw_frame(rgb_frame, gray_512, dx, dy_gt, dz, pred_cm, meta, fonts):
 
 def main():
     ap = argparse.ArgumentParser(description='Render Permacast driving road-overlay MP4 on unseen comma2k19 routes.')
-    ap.add_argument('model', nargs='?', type=Path, default=ROOT / 'models' / 'driving-k7.pc')
+    ap.add_argument('model', nargs='?', type=Path, default=ROOT / 'models' / 'driving-k7-v2.pc')
     ap.add_argument('-o', '--out', type=Path, default=Path('driving_demo.mp4'))
     ap.add_argument('--segment', help='single comma2k19 segment (default: 3-route unseen montage)')
     ap.add_argument('--start', type=int, default=930, help='start frame within --segment')

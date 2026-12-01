@@ -13,7 +13,15 @@
 // Compile first:
 //   python compile.py models/chess-tiny-16k.pc out 1 1 --tiny
 //
-// Synthesize (IHP SG13G2, e.g. Chess OUT_LEN=1 OUT_BYTES=2):
+// Verified LibreLane 3.0.17 IHP SG13G2 GDSII slots (50 MHz, 0 DRC / 0 LVS):
+//   Chess    (OUT_LEN=1, OUT_BYTES=2): chess-tiny-16k        -> 2x2 (68.7% util)
+//   Driving  (OUT_LEN=6, OUT_BYTES=2): driving-tiny-16k-2x2  -> 3x2 (69.3%), driving-tiny-16k-v2 -> 4x2 (62.3%)
+//   Language (OUT_LEN=1, OUT_BYTES=1): tiny-16k-2x2          -> 3x2 (72.9%), tiny-16k-v4         -> 4x2 (64.0%)
+//
+// Harden in a Tiny Tapeout IHP template (copy tt-ihp.v, chip.v, out/permacast.v into src/):
+//   python tt/tt_tool.py --pdk ihp-sg13g2 --create-user-config --harden --print-stats --create-png
+//
+// Quick Yosys synthesis check (IHP SG13G2, e.g. Chess OUT_LEN=1 OUT_BYTES=2):
 //   yosys -p 'read_liberty -lib sg13g2_stdcell_typ_1p20V_25C.lib;
 //       read_verilog -DSYNTHESIS boards/tt-ihp.v chip.v out/permacast.v;
 //       chparam -set OUT_LEN 1 -set OUT_BYTES 2 tt_um_permacast;

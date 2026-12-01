@@ -56,10 +56,10 @@ canonical training data.
 
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Bits per byte | Notes |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| Tiny Tapeout | `tiny-16k-v4` | `7d1f6354d7a4` | 15,957 | 45,875 | **2.730** | 3L 3-bit MinGRU (no shift states), 15u, 7m, 16r, 2-bit `E` + 1-bit `[-1, 0]` `Wy`, 25k KD (`0.121 mm²` + UART, `3×2`) |
-| Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | 2.732 | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18u, 2× logit scale, 25k KD (`0.140 mm²` + UART) |
+| Tiny Tapeout | `tiny-16k-v4` | `7d1f6354d7a4` | 15,957 | 45,875 | **2.730** | 3L 3-bit MinGRU (no shift states), 15u, 7m, 16r, 2-bit `E` + 1-bit `[-1, 0]` `Wy`, 25k KD (GDSII **`4×2 @ 64.0%`**, `633 nJ/B`, 0 DRC/LVS) |
+| Tiny Tapeout | `tiny-16k-v3` | `e255d2b8224d` | 16,154 | 42,101 | 2.732 | 2L mixed 2-bit I/O + 3-bit MinGRU+shift, 18u, 2× logit scale, 25k KD |
 | Tiny Tapeout | `tiny-16k` | `f3d42701a650` | 16,024 | 34,893 | 2.861 | 1L 3-bit `[-4, 3]` GRU, 22u, bottleneck head, KD |
-| Tiny Tapeout | `tiny-16k-2x2` | `747582714aa6` | 15,492 | 40,258 | 2.897 | 2L 3-bit MinGRU (no shift), 12u, 11m, 16r, 1-bit `Wy`, 20k KD (`0.104 mm²` + UART, **`2×2 @ 76%`**) |
+| Tiny Tapeout | `tiny-16k-2x2` | `747582714aa6` | 15,492 | 40,258 | 2.897 | 2L 3-bit MinGRU (no shift), 12u, 11m, 16r, 1-bit `Wy`, 20k KD (GDSII **`3×2 @ 72.9%`**, `455 nJ/B`, 0 DRC/LVS) |
 | ECP5 | `mingru6-ecp5` | `42c760c221ef` | 1,582,064 | 507,445 | **0.971** | 6L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 108u, 152 FFN, 35k KD |
 | ECP5 | `mingru4-ecp5` | `9e74fc770add` | 1,565,082 | 423,283 | 0.986 | 4L 3-bit `[-4, 3]` MinGRU+shift+GLU+scale, 146u, 30k KD |
 | ECP5 | `levels3-units404` | `5acad3045405` | 1,588,544 | 114,093 | 1.097 | 1L 3-bit GRU, 404u (baseline) |
@@ -87,7 +87,7 @@ canonical training data.
 
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Top-1 (Top-5) | Bits/move | Match vs. Stockfish 19 (40g) | Notes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Tiny Tapeout | `chess-tiny-16k` | `00193474fe39` | 16,213 | 93,915 | **2.38%** (7.07%) | 8.958 | 0W–2D–38L vs 1320 (45% vs random) | 1L 2-bit `[-2, 1]` ResGLU, 3u, 8× scale |
+| Tiny Tapeout | `chess-tiny-16k` | `00193474fe39` | 16,213 | 93,915 | **2.38%** (7.07%) | 8.958 | 0W–2D–38L vs 1320 (45% vs random) | 1L 2-bit `[-2, 1]` ResGLU, 3u, 8× scale (GDSII **`2×2 @ 68.7%`**, `236 nJ/move`, 0 DRC/LVS) |
 | ECP5 | `chess-ecp5` | `00b38ff3f943` | 1,579,304 | 282,934 | **28.97%** (64.90%) | 3.674 | 1W–7D–32L vs 1320 (81% vs random) | 3L 3-bit ResGLU, 144u, 152 FFN, 96 head |
 | GF180 | `chess-gf180` | `7340e950ca5c` | 4,097,640 | 483,718 | **35.07%** (73.58%) | 3.171 | 0W–10D–30L vs 1500 (~1162 Elo, 90% legal) | 4L 3-bit ResGLU, 256u, 160 head, 50k KD |
 | K7 | `chess-k7` | `d89bc66ad374` | 23,277,030 | 1,421,162 | **39.91%** (78.83%) | **2.856** | **1W–11D–28L vs 1700** / 6D vs 1900 (~1415–1464 Elo) | 8L 3-bit ResGLU, 512u, 512 FFN, 60k KD |
@@ -112,8 +112,8 @@ canonical training data.
 | Tier | Model | SHA-256 | ROM, bits | RAM, bits | Path MAE | 1s / 3s MAE | RMSE | Notes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | *Baseline* | *Zero-steer (`y = 0`)* | — | 0 | 0 | 90.6 cm | 33.7 / 193.9 cm | 158.3 cm | Drive straight baseline |
-| Tiny Tapeout | `driving-tiny-16k-v2` | `39b53e60f7b9` | 13,398 | 5,082 | **62.6 cm** | 21.7 / 139.1 cm | 122.7 cm | 1L 2-bit zero-mean `W0` + 3-bit Vision MinGRU+GLU, 10u, 20 FFN, post-shift biases (`0.119 mm²` + UART) |
-| Tiny Tapeout | `driving-tiny-16k-2x2` | `cc4c930f0ece` | 11,286 | 3,906 | 64.3 cm | **20.7** / 143.8 cm | 124.3 cm | 1L 2-bit zero-mean `W0` + 3-bit MinGRU+GLU (no shift), 9u, 12 FFN (`0.100 mm²` + UART, **`2×2 @ 73%`**) |
+| Tiny Tapeout | `driving-tiny-16k-v2` | `39b53e60f7b9` | 13,398 | 5,082 | **62.6 cm** | 21.7 / 139.1 cm | 122.7 cm | 1L 2-bit zero-mean `W0` + 3-bit Vision MinGRU+GLU, 10u, 20 FFN, post-shift biases (GDSII **`4×2 @ 62.3%`**, `120 nJ/frame`, 0 DRC/LVS) |
+| Tiny Tapeout | `driving-tiny-16k-2x2` | `cc4c930f0ece` | 11,286 | 3,906 | 64.3 cm | **20.7** / 143.8 cm | 124.3 cm | 1L 2-bit zero-mean `W0` + 3-bit MinGRU+GLU (no shift), 9u, 12 FFN (GDSII **`3×2 @ 69.3%`**, `75 nJ/frame`, 0 DRC/LVS) |
 | Tiny Tapeout | `driving-tiny-16k` | `bb1377c588c4` | 15,330 | 7,959 | 70.0 cm | 21.8 / 159.1 cm | 136.4 cm | 1L 2-bit I/O + 3-bit Vision MinGRU, 11u (v1) |
 | ECP5 | `driving-ecp5-v2` | `a406667a0be4` | 1,488,468 | 379,542 | **49.1 cm** | 17.0 / 111.8 cm | 104.1 cm | 4L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 128u, 176 FFN (standalone, zero KD) |
 | ECP5 | `driving-ecp5` | `890fac4b2cda` | 1,489,552 | 379,524 | 56.5 cm | 19.0 / 125.5 cm | 110.5 cm | 4L 3-bit Vision MinGRU+GLU, 128u, 176 FFN, KD (v1) |
