@@ -1329,7 +1329,8 @@ module permacast_bank (
     reg signed [{A - 1}:0] bt3;
 {bt3x_decl}    reg bzero3, bkeep3, bv3;
     reg [{B * A - 1}:0] b_accs;
-    wire [{B * A - 1}:0] b_sums, b_full = bkeep3 ? b_accs : b_sums;
+    wire [{B * A - 1}:0] b_sums;
+    wire [{B * A - 1}:0] b_full = bkeep3 ? b_accs : b_sums;
     assign b_outs = b_accs;
     genvar p;
     generate for (p = 0; p < {B}; p = p + 1) begin : mac
@@ -1355,7 +1356,8 @@ module permacast_bank (
     reg signed [{A - 1}:0] bt3;
 {bt3x_decl}    reg bzero3, bkeep3, bv3, bput3, bshift;
     reg [{B * A - 1}:0] b_accs;
-    wire [{B * A - 1}:0] b_sums, b_full = bkeep3 ? b_accs : b_sums;
+    wire [{B * A - 1}:0] b_sums;
+    wire [{B * A - 1}:0] b_full = bkeep3 ? b_accs : b_sums;
     genvar p;
     generate for (p = 0; p < {B}; p = p + 1) begin : mac
         wire [{M - 1}:0] w = bw3[p*{M} +: {M}];
@@ -1473,7 +1475,8 @@ module permacast_bank (
     reg [{B * P_SUM - 1}:0] b_p4;
 {bc_decl}    reg [{B * A - 1}:0] b_accs;
     wire [{B * P_SUM - 1}:0] b_pt3;
-    wire [{B * A - 1}:0] b_sums, b_full = bkeep4 ? b_accs : b_sums;
+    wire [{B * A - 1}:0] b_sums;
+    wire [{B * A - 1}:0] b_full = bkeep4 ? b_accs : b_sums;
 {chr(10).join(bank_pre)}
     genvar p;
     generate for (p = 0; p < {B}; p = p + 1) begin : mac
@@ -1654,14 +1657,14 @@ endmodule'''
                 '        if (left != 0) begin\n'
                 f'            e1_oa <= oa; e1_dest <= dest;{" " + " ".join(ep_e1_parts) if ep_e1_parts else ""}\n'
                 '        end\n'
-                '        if (rst) begin left <= 0; e1_v <= 0; end\n'
+                '        if (rst) begin left <= 0; oa <= 0; dest <= 0; e1_v <= 0; e1_dest <= 0; end\n'
             )
         else:
             e1_gen = f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
             if ep_add_data is not None:
                 e1_gen += f'        wire signed [{EA - 1}:0] ep_aval = $signed(ep_add_q[p*{EA} +: {EA}]);\n'
             e2_src, add_val = 'ep_in_ext', 'ep_aval'
-            e1_ctrl = '        if (rst) left <= 0;\n'
+            e1_ctrl = '        if (rst) begin left <= 0; oa <= 0; dest <= 0; end\n'
         pre_blk = _shr_block('e2_pre', e2_src, ep_pshr_vals, ps_s)
         add_expr = f"e2_pre + ({ha_s} ? {add_val} : {EW}'sd0)" if ep_add_data is not None else 'e2_pre'
         post_blk = _shr_block('e2_sh', 'e2_sum', ep_shr_vals, sh_s)
@@ -1695,7 +1698,7 @@ endmodule'''
             '    always @(posedge clk) begin\n'
             '        if (left != 0) begin oa <= oa + 1; left <= left - 1; end\n'
             f"        if ({put_mat_expr}) begin oa <= {'wbase + ' if has_multi_rbank else ''}{mat_i_s} * {S}; left <= {S}; dest <= wslot; end\n"
-            '        if (rst) left <= 0;\n'
+            '        if (rst) begin left <= 0; oa <= 0; dest <= 0; end\n'
             '    end'
         )
     store_wbusy_expr = (
@@ -1837,8 +1840,7 @@ module permacast (
 {nl.join(cases)}
         endcase
     end
-{in_block}{nl.join(sr_decls) + (nl if sr_decls else '')}
-    always @(posedge clk) begin
+{in_block}{nl.join(wires) + (nl if wires else '')}{nl.join(sr_decls) + (nl if sr_decls else '')}{stream_block}    always @(posedge clk) begin
 {nl.join(reads)}
     end
 
@@ -1846,11 +1848,9 @@ module permacast (
     // broadcast operand and control fanout stays O(1) at 512 and 1,024 lanes.
 {bank_inst}
 {ep_store_block}
-{stream_block}
 {argmax_block}
     // Each vector lane: its result r, the vectors it computes where they are
     // read, with the registers that delay them, and its copy of each table.
-{nl.join(wires)}
     generate for (p = 0; p < {V}; p = p + 1) begin : lane
         reg signed [{W - 1}:0] r;
 {"".join(f"{c}{nl}" for c in computed + tables)}        always @* begin
@@ -1871,7 +1871,7 @@ module permacast (
         t3 <= t; w3 <= {'mat_d' if mats else '0'};{' u3 <= u; tail3 <= tail;' if has_argmax else ''}
         if (put[{RD} + deep]) o <= o + 1;
 {f'        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end{nl}' if has_argmax else ''}{f'        if (v[{RD}] && ({draws})) g <= {f"g{V}" if rand_aligned else f"gs[32 * (v_ext[{RD - 1}] ? {V - 1} : tail) +: 32]"};{nl}' if active_rand else ''}{stream_g_update}        if (rst) begin
-            op <= 0; run <= 0; v <= 0; put <= 0;{' g <= seed;' if has_rand else ''}
+            op <= 0; run <= 0; v <= 0; put <= 0; i <= 0; j <= 0; k <= 0; o <= 0;{' g <= seed;' if has_rand else ''}
         end else if (run) begin  // read a column
             if (j <= jend) k <= k + 1;
             j <= j == jmax ? 0 : j + 1;

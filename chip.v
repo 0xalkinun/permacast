@@ -37,10 +37,10 @@ module chip #(parameter DIVIDE = 434, parameter OUT_LEN = 1, parameter OUT_BYTES
     reg [7:0] data;
     reg got;
     always @(posedge clk) begin
-        line <= {line[0], rx};
-        low <= line[1] ? 0 : reset ? low : low + 1;
+        line <= rst ? 2'b11 : {line[0], rx};
+        low <= (rst || line[1]) ? 0 : reset ? low : low + 1;
         got <= 0;
-        if (reset) rbit <= 0;
+        if (reset) begin rbit <= 0; rwait <= 0; end
         else if (rbit == 0) begin
             if (!line[1]) begin rbit <= 1; rwait <= DIVIDE + DIVIDE / 2 - 1; end
         end else if (rwait != 0) rwait <= rwait - 1;
@@ -79,7 +79,7 @@ module chip #(parameter DIVIDE = 434, parameter OUT_LEN = 1, parameter OUT_BYTES
     assign tx = tbit == 0 || send[0];
     always @(posedge clk) begin
         if (reset) begin
-            tbit <= 0; out_got <= 0; out_rem <= 0;
+            tbit <= 0; twait <= 0; out_got <= 0; out_rem <= 0; send <= 9'h1ff;
         end else begin
             if (valid) begin
                 out_buf <= out_push;
