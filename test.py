@@ -621,4 +621,42 @@ with tempfile.TemporaryDirectory() as tmp:
         out_cpu = r_cpu.run_seq(vec_rec_data[:6])
         out_ref = r_ref.run_seq(vec_rec_data[:6])
         assert (out_cpu == out_ref).all()
+
+# Verify GF180MCU 1T NOR mask-ROM generator (3.3V + 5.0V GDSII/SPICE/LEF/LIB/Verilog + Verilator bit-exact).
+from boards.gf180_rom import generate as gen_gf180_rom
+with tempfile.TemporaryDirectory() as tmp:
+    tdir = Path(tmp)
+    rom_words = [0, 0x3, 0x155a, 0x2aaa, 0x3fff, 0x1024, 0x0f0f, 0x2184] * 4
+    hex_file = tdir / 'w.hex'
+    hex_file.write_text('\n'.join(f'{w:x}' for w in rom_words) + '\n')
+    for volt in ('3p3', '5p0'):
+        od = tdir / volt
+        m = gen_gf180_rom(hex_file, od, name=f'rom_{volt}', voltage=volt, width=14, col_mux=2)
+        gds = Path(m['files']['gds']).read_bytes()
+        assert gds[:6] == b'\x00\x06\x00\x02\x02\x58' and gds[-4:] == b'\x00\x04\x04\x00'
+        sp = Path(m['files']['spice']).read_text()
+        assert sp.count('MN_') == m['zero_bits'] and sp.count('MP_') == m['cols']
+        lef = Path(m['files']['lef']).read_text()
+        assert 'CLASS BLOCK ;' in lef and 'PIN PRE_B' in lef and 'PIN BL[0]' in lef
+        lib = Path(m['files']['lib']).read_text()
+        assert f"nom_voltage : {m['vdd_v']:.2f};" in lib
+    tb = tdir / 'tb_rom.v'
+    tb.write_text(
+        '`timescale 1ns/1ps\n'
+        'module tb_rom;\n'
+        '  reg clk=0, cen=0; reg [4:0] addr=0; wire [13:0] q3, q5;\n'
+        '  reg [13:0] exp [0:31]; integer i;\n'
+        '  rom_3p3 u3(.clk(clk),.cen(cen),.addr(addr),.q(q3));\n'
+        '  rom_5p0 u5(.clk(clk),.cen(cen),.addr(addr),.q(q5));\n'
+        f'  initial begin $readmemh("{hex_file}", exp);\n'
+        '    for (i=0; i<32; i=i+1) begin addr=i[4:0]; #1 clk=1; #1 clk=0;\n'
+        '      if (q3 !== exp[i] || q5 !== exp[i]) $fatal(1, "mismatch %0d", i);\n'
+        '    end $finish;\n'
+        '  end\n'
+        'endmodule\n'
+    )
+    subprocess.run(['verilator', '--binary', '--timing', '-Wno-WIDTH', '--top', 'tb_rom',
+                    str(tb), str(tdir / '3p3/rom_3p3.v'), str(tdir / '5p0/rom_5p0.v'),
+                    '--Mdir', str(tdir / 'obj'), '-o', 'sim'], cwd=tmp, check=True, capture_output=True)
+    subprocess.run([str(tdir / 'obj/sim')], cwd=tmp, check=True, capture_output=True)
 print('ok')

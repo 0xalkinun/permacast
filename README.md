@@ -40,7 +40,7 @@ short program of integer operations.
 | [tb.v](tb.v) | The testbench that runs a compiled model in a simulator |
 | [chip.v](chip.v) | The chip: a compiled model behind a serial port |
 | [chip_tb.v](chip_tb.v) | The testbench that talks to the chip through its serial port |
-| [boards](boards) | FPGA & ASIC top wrappers (Tang Mega 138K, Kintex-7 XC7K480T, Tiny Tapeout IHP SG13G2) |
+| [boards](boards) | FPGA/ASIC wrappers (Tang Mega 138K, Kintex-7, Tiny Tapeout SG13G2) and [gf180_rom.py](boards/gf180_rom.py) 1T mask-ROM generator |
 | [demos](demos) | Driving road-overlay MP4 and interactive/Stockfish chess demos (CPU or live FPGA) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
@@ -113,6 +113,7 @@ JTAG byte bridge paired with [k7_jtag.py](boards/k7_jtag.py), plus optional
 UART), though neither has been tried on physical hardware yet.
 
     python host.py /dev/ttyUSB1 model.pc
+    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0   # GF180MCU 1T mask-ROM (GDSII/LEF/LIB/SPICE)
     python boards/k7_jtag.py --verify models/mingru7-units448-k7.pc --steps 400
     python boards/k7_jtag.py --verify models/chess-k7.pc --data data/chess-valid.bin --steps 20
     python boards/k7_jtag.py --verify models/driving-k7-v2.pc --data data/driving-valid.bin --steps 100

@@ -56,6 +56,7 @@ here matches [ref.py](ref.py) bit for bit.
 | driving-ecp5-v2 | a406667a0be4 | 1,488,468 | 379,542 | 49.1 cm (17.0 / 111.8) | 171,589 | 40,586 | 7,838,491 |
 | driving-gf180 | 974e810ba5e6 | 4,085,500 | 740,702 | 55.0 cm (17.9 / 124.0) | 76,081 | 29,855 | 4,346,370 |
 | driving-gf180-v4 | dfbebc8acd4f | 4,117,962 | 669,714 | 49.8 cm (16.1 / 112.7) | 72,930 | 35,410 | 5,423,882 |
+| driving-gf180-v5 | 3f42705ec90d | 4,074,346 | 865,948 | 48.9 cm (15.4 / 108.6) | 70,290 | 24,318 | 3,937,349 |
 | driving-k7 | cd4f9fe0a98e | 23,154,026 | 2,164,424 | 50.8 cm (17.6 / 111.7) | 16,514 | 17,324 | 1,720,943 |
 | driving-k7-v2 | 9304dd560c7f | 23,152,196 | 2,168,456 | **46.6 cm (14.8 / 105.7)** | 16,090 | 17,182 | 1,732,698 |
 
@@ -128,6 +129,24 @@ here matches [ref.py](ref.py) bit for bit.
 
 *(Pre-P&R Yosys baseline for comparison: standard non-`--tiny` `tiny-16k-v3` required `792,008 µm²` and `10,274` FFs (`>24` tiles, does not fit); `--tiny` cuts sequential area by ~10× and brings all three domains cleanly into `2 × 2`–`4 × 2` physical silicon.)*
 
+## GF180MCU 1T Mask-ROM Macros (180 nm — `wafer.space` Target)
+
+- **Open-source generator ([boards/gf180_rom.py](boards/gf180_rom.py)):** Zero-dependency Python generator that compiles any Permacast `.hex` weight bank directly into a 1-transistor-per-bit diffusion-programmed NOR mask-ROM macro (**GDSII + SPICE + LEF 5.7 + Liberty `.lib` + synchronous Verilog wrapper**) on official `gf180mcuD` PDK rules—supporting both **3.3V thin-oxide** (`nfet_03v3`/`pfet_03v3`, `0.64 × 0.84 µm = 0.538 µm²/bit`) and **5.0V thick-oxide** (`dualgate` + `V5_Xtor` + `nfet_05v0`/`pfet_05v0`, `0.72 × 1.56 µm = 1.123 µm²/bit` for native single-supply 5V `wafer.space` compatibility).
+- **Physical verification:** Generated macros include integrated `Metal3` wordline straps, periodic `PCOMP`/`NCOMP` substrate/well taps (`DF.13`/`DF.14` compliant), and a top `NWELL` PMOS bitline precharge strip. Verified with **0 FEOL/BEOL/offgrid/connectivity errors** on official `gf180mcuD` KLayout DRC (`gf180mcu.drc`), **100% transistor-for-transistor netlist match** on official KLayout LVS (`gf180mcu.lvs`, including a 1-bit flip negative control), clean Yosys + OpenROAD LEF/LIB/STA ingestion (`gf180mcu_fd_sc_mcu7t5v0`, timing met at 50 MHz), and bit-exact Verilator/Icarus simulation against `.hex`.
+- **Density vs. foundry SRAM:** Foundry `gf180mcu_fd_ip_sram__sram512x8m8wm1` (4 Kbit) occupies `0.2094 mm²` (`0.0196 Mbit/mm²`). Our 1T NOR mask-ROM reaches **`1.587 Mbit/mm²`** array (`1.420 Mbit/mm²` with synthesized 7T decoder/mux periphery @ 70% util) at **3.3V** (**72–81× denser than foundry SRAM**), and **`0.732 Mbit/mm²`** array (`0.683 Mbit/mm²` with periphery) at **5.0V** (**35–37× denser**).
+- **Timing & energy caveat:** Access times (`t_acc`) and dynamic read energies (`fJ/bit`) below are **analytic distributed Elmore RC** computed from official `gf180mcuD` `sm141064.spice` BSIM3 parameters and `gf180mcu_fd_sc_mcu7t5v0__nom.tlef` metal R/C, not SPICE transient extracted.
+
+| Benchmark Bank / Full Model | Voltage | Geometry (Banks) | Used Bits | Array Area | Array Density | Synth Periph (`7T`) | Full Density (w/ Periph @ 70%) | `wafer.space` 1×1 (`12.92 mm²`) | Analytic `t_acc` / Energy* |
+| --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| *Foundry SRAM (`sram512x8m8wm1`)* | *5.0V* | *512 × 8b (1)* | *4,096* | *0.2094 mm²* | *0.020 Mbit/mm²* | *included* | *0.020 Mbit/mm²* | *0.25 Mbit (ref)* | *—* |
+| `driving-gf180-v5` `0_ep_add.hex` | **3.3V** | 426 × 304 (mux 4) | 129,200 | 0.0836 mm² | 1.549 Mbit/mm² | 0.0198 mm² | **1.157 Mbit/mm²** | **14.9 Mbit** | `0.53 ns` / `326 fJ/arr-b` |
+| `driving-gf180-v5` `0_ep_add.hex` | **5.0V** | 214 × 608 (mux 8) | 129,200 | 0.1809 mm² | 0.719 Mbit/mm² | 0.0236 mm² | **0.606 Mbit/mm²** | **7.8 Mbit** | `0.81 ns` / `675 fJ/arr-b` |
+| `driving-gf180-v5` `mat1.hex` | **3.3V** | 964 × 768 (mux 16) | 740,352 | 0.4666 mm² | **1.587 Mbit/mm²** | 0.0382 mm² | **1.420 Mbit/mm²** | **18.3 Mbit** | `1.32 ns` / `913 fJ/arr-b` |
+| `driving-gf180-v5` `mat1.hex` | **5.0V** | 482 × 1536 (mux 32) | 740,352 | 1.0113 mm² | **0.732 Mbit/mm²** | 0.0512 mm² | **0.683 Mbit/mm²** | **8.8 Mbit** | `2.03 ns` / `1,875 fJ/arr-b` |
+| Full `mingru6-gf180` (all ROMs) | **3.3V / 5.0V** | 14 banks (≤512 Kb) | 4,187,000 | **2.66 / 5.74 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.6% / 44.4% of die** | `≤0.87 / ≤2.50 ns` |
+| Full `chess-gf180` (all ROMs) | **3.3V / 5.0V** | 10 banks (≤512 Kb) | 4,124,000 | **2.62 / 5.65 mm²** | 1.58 / 0.73 Mbit/mm² | — | — | **20.3% / 43.7% of die** | `≤0.90 / ≤2.58 ns` |
+| Full `driving-gf180-v5` (all ROMs) | **3.3V / 5.0V** | 12 banks (≤512 Kb) | 4,092,000 | **2.60 / 5.61 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.1% / 43.4% of die** | `≤1.00 / ≤2.85 ns` |
+
 ## Energy Baselines (Watts & Joules/step)
 
 Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
@@ -152,6 +171,7 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Driving | `driving-tiny-16k-v2` | 153.3 W | 251,695 | 609.1 µJ | 1,642 | 178.7 W | 26,387,829 | 6.8 µJ | 147,677 |
 | Driving | `driving-ecp5-v2` | 164.7 W | 42,088 | 3.91 mJ | 256 | 272.7 W | 7,885,936 | 34.6 µJ | 28,922 |
 | Driving | `driving-gf180-v4` | 175.5 W | 37,618 | 4.67 mJ | 214 | 321.0 W | 5,582,851 | 57.5 µJ | 17,392 |
+| Driving | `driving-gf180-v5` | 165.8 W | 24,318 | 6.82 mJ | 147 | 307.0 W | 3,937,349 | 78.0 µJ | 12,826 |
 | Driving | `driving-k7-v2` | 193.7 W | 18,196 | **10.64 mJ** | 94 | 334.4 W | 1,785,204 | **187.3 µJ** | 5,339 |
 
 *(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom silicon beyond an FPGA—and on our hardened 130 nm IHP SG13G2 logic-ROM ASICs above, post-layout OpenSTA already beats the 1,024-stream RTX 3090 by **35–97×** on energy per step (`75.2 nJ` vs `6.7 µJ` on `driving-tiny-16k-2x2`, `236.2 nJ` vs `22.9 µJ` on `chess-tiny-16k`, `633.2 nJ` vs `22.2 µJ` on `tiny-16k-v4`) and beats 1-stream RTX 3090 by **1,610–21,700×**!)*
