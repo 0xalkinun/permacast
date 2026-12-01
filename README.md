@@ -46,7 +46,6 @@ short program of integer operations.
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines, into [BENCH.md](BENCH.md) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
-| [loops](loops) | Autonomous optimization loop playbooks ([LOOP.md](loops/LOOP.md), Baseline, Compiler, Model) |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation

@@ -149,3 +149,22 @@ Help the software baselines beat our chips harder. Open a PR improving
 [cpu.c](cpu.c) (single core) or [gpu.py](gpu.py) (1 stream or 1,024 streams)
 while passing `python test.py` bit for bit. Every verified improvement is
 merged and published in [BENCH.md](BENCH.md).
+
+## Autonomous loops
+
+Because every track shares the same immutable integer oracle ([SPEC.md](SPEC.md)
++ [ref.py](ref.py)), all three tracks support tight, automated hill-climbing
+loops—for humans or coding agents:
+
+| Loop | Mutable surface | Gate (`--save` / `--compare` JSON into `out/loops/`) | Outer ground truth |
+| --- | --- | --- | --- |
+| **Model** (Track 1) | `train*.py` → standalone `.pc` | `python golf.py cand.pc --valid data/<task>-valid.* --sim 256` (+ `bench.py --tiny-rtl` for Tiny Tapeout) | Bit-exact `ref.py` + `BENCH.md` (`--fast`, `--energy`, Stockfish match, or LibreLane GDSII) |
+| **Compiler** (Track 2 / ASIC) | `compile.py`, `chip.v`, `boards/tt-ihp.v` | `python bench.py --tiny-rtl` (~15s), `--rtl --synth-k7` (~2m), or `--ecp5` (~3m) | Real `nextpnr-ecp5` Fmax, XC7 LUT/BRAM/`LTP` caps, or LibreLane SG13G2 GDSII (0 DRC/LVS) + post-layout UART sim |
+| **Baseline** (Track 3) | `cpu.c` or `gpu.py` | `python bench.py --fast --only cpu\|gpu` (~20s, 4 torture + 5 flagship models) | `python test.py` + `python bench.py --energy` |
+
+Rules shared by all three loops:
+- **Immutable boundary:** Never edit `SPEC.md`, `ref.py`, canonical validation files, or weaken assertions in `test.py`/`bench.py`/`golf.py`.
+- **One hypothesis per step:** Snapshot a baseline (`--save`), make one focused edit, run the gate (`--compare`), and immediately **keep** or **revert**. Log every attempt (kept and reverted) to gitignored `out/loops/<track>.tsv`.
+- **Anti-slop keep bar:** Keep only bit-exact wins above noise (typically `≥ 2%` geomean or a discrete tile/timing boundary) with no sibling regressions (e.g., `--tiny` edits must not bloat K7 LUTs). Deleting code at equal score is always a keep.
+- **No valid-mining or proxy claims:** Do not seed-mine fixed validation splits (especially 3-route `driving-valid.bin`), and never publish proxy numbers (`--tiny-rtl` Yosys area or K7 `LTP`) as final physical silicon results.
+- **Verify before committing:** Run `python test.py` on every kept commit; update `BENCH.md`/`GOLF.md` only when promoting verified results.
