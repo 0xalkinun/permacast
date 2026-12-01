@@ -22,7 +22,7 @@
 
 enum { ROW, MATMUL, ADD, SUB, MUL, SHR, CLAMP, TAKE, ARGMAX, RAND, LERP, NOOP, NOPS };
 static const char *OPS[NOPS] = {"row", "matmul", "add", "sub", "mul", "shr", "clamp", "take", "argmax", "rand", "", ""};
-enum { PK_NONE, PK_I2, PK_I4, PK_I8, PK_I16 };
+enum { PK_NONE, PK_I2, PK_I4, PK_U8, PK_I8, PK_I16 };
 
 typedef struct {
     char *name;
@@ -88,13 +88,31 @@ static int create(const char *name, int n, int cols, int64_t lo, int64_t hi) {
     return nvalues++;
 }
 
-static void pack_matrix(Value *c) {
+static void pack_matrix(Value *c, int prefer_u8) {
     if (c->pack_kind != PK_NONE) return;
     int rows = c->n / c->cols, cols = c->cols;
     int cp = (cols + 31) & ~31;
     c->cols_pad = cp;
     ensure_scratch(cp);
 #ifdef __AVX2__
+#ifdef __AVXVNNI__
+    if (prefer_u8 && c->lo >= INT8_MIN && c->hi <= INT8_MAX) {
+        c->pack_kind = PK_U8;
+        int r12 = ((rows + 11) / 12) * 12;
+        c->packed = xalloc(64, (size_t)r12 * (size_t)cp);
+        uint8_t *dst = c->packed;
+        for (int r = 0; r < r12; r += 12) {
+            for (int j = 0; j < cp; j += 32) {
+                for (int g = 0; g < 12; g++) {
+                    for (int k = 0; k < 32; k++)
+                        dst[k] = (uint8_t)(((r + g < rows && j + k < cols) ? c->v[(r + g) * cols + j + k] : 0) + 128);
+                    dst += 32;
+                }
+            }
+        }
+        return;
+    }
+#endif
     if (c->lo >= -2 && c->hi <= 1) {
         c->pack_kind = PK_I2;
         int r8 = (rows + 7) & ~7;
@@ -316,20 +334,6 @@ static void load(FILE *f) {
                     if (rlo < lo) lo = rlo;
                     if (rhi > hi) hi = rhi;
                 }
-                pack_matrix(a);
-                if (b->lo >= INT8_MIN && b->hi <= INT8_MAX &&
-                    (a->pack_kind == PK_I2 || a->pack_kind == PK_I4 || a->pack_kind == PK_I8))
-                    l.fast = a->pack_kind;
-                else if (b->lo >= INT16_MIN && b->hi <= INT16_MAX && a->lo >= INT16_MIN && a->hi <= INT16_MAX) {
-                    if (!a->halves) {
-                        int r4 = (rows + 3) & ~3, cp = a->cols_pad;
-                        a->halves = xalloc(64, (size_t)r4 * (size_t)cp * sizeof(int16_t));
-                        for (int r = 0; r < rows; r++)
-                            for (int j = 0; j < cols; j++)
-                                a->halves[r * cp + j] = (int16_t)a->v[r * cols + j];
-                    }
-                    l.fast = PK_I16;
-                }
                 break;
             }
             }
@@ -339,6 +343,32 @@ static void load(FILE *f) {
         }
     }
     free(line);
+    // Pack matmul matrices once total weight footprint is known: models that fit
+    // in L2 at 1 B/weight use zero-unpack 12-row vpdpbusd; larger L3 models pack 2/4-bit.
+    int64_t total_mat = 0;
+    for (int i = 0; i < ncode; i++)
+        if (code[i].op == MATMUL) total_mat += values[code[i].a].n;
+    int prefer_u8 = total_mat <= 900000;
+    for (int i = 0; i < ncode; i++) {
+        Line *l = &code[i];
+        if (l->op != MATMUL) continue;
+        Value *a = &values[l->a], *b = &values[l->b];
+        int rows = a->n / a->cols, cols = a->cols;
+        pack_matrix(a, prefer_u8);
+        if (b->lo >= INT8_MIN && b->hi <= INT8_MAX &&
+            (a->pack_kind == PK_I2 || a->pack_kind == PK_I4 || a->pack_kind == PK_U8 || a->pack_kind == PK_I8))
+            l->fast = a->pack_kind;
+        else if (b->lo >= INT16_MIN && b->hi <= INT16_MAX && a->lo >= INT16_MIN && a->hi <= INT16_MAX) {
+            if (!a->halves) {
+                int r4 = (rows + 3) & ~3, cp = a->cols_pad;
+                a->halves = xalloc(64, (size_t)r4 * (size_t)cp * sizeof(int16_t));
+                for (int r = 0; r < rows; r++)
+                    for (int j = 0; j < cols; j++)
+                        a->halves[r * cp + j] = (int16_t)a->v[r * cols + j];
+            }
+            l->fast = PK_I16;
+        }
+    }
     fuse_epilogues();
     // Compact out fused NOOPs and rebuild rand_idx.
     int out_n = 0;
@@ -428,6 +458,36 @@ static void matmul_i2(const Value *restrict m, const int8_t *restrict a, int32_t
     const __m128i bias2 = _mm_set1_epi32(2 * sum_a);
     const __m256i m3 = _mm256_set1_epi8(3);
     const uint8_t *w = m->packed;
+#ifdef __AVXVNNI__
+    if (cp <= 65536) {
+        const __m256i m0c = _mm256_set1_epi8(0x0c);
+        const __m256i m30 = _mm256_set1_epi8(0x30);
+        const __m256i mc0 = _mm256_set1_epi8((char)0xc0);
+        for (int r = 0; r < rows; r += 8) {
+            __m256i c0 = _mm256_setzero_si256(), c1 = c0, c2 = c0, c3 = c0;
+            __m256i c4 = c0, c5 = c0, c6 = c0, c7 = c0;
+            for (int j = 0; j < cp; j += 32) {
+                __m256i va = _mm256_load_si256((const __m256i *)(a + j));
+                __m256i v0 = _mm256_load_si256((const __m256i *)(w));
+                c0 = _mm256_dpbusd_epi32(c0, _mm256_and_si256(v0, m3),  va);
+                c1 = _mm256_dpbusd_epi32(c1, _mm256_and_si256(v0, m0c), va);
+                c2 = _mm256_dpbusd_epi32(c2, _mm256_and_si256(v0, m30), va);
+                c3 = _mm256_dpbusd_epi32(c3, _mm256_and_si256(v0, mc0), va);
+                __m256i v1 = _mm256_load_si256((const __m256i *)(w + 32));
+                w += 64;
+                c4 = _mm256_dpbusd_epi32(c4, _mm256_and_si256(v1, m3),  va);
+                c5 = _mm256_dpbusd_epi32(c5, _mm256_and_si256(v1, m0c), va);
+                c6 = _mm256_dpbusd_epi32(c6, _mm256_and_si256(v1, m30), va);
+                c7 = _mm256_dpbusd_epi32(c7, _mm256_and_si256(v1, mc0), va);
+            }
+            c1 = _mm256_srai_epi32(c1, 2); c2 = _mm256_srai_epi32(c2, 4); c3 = _mm256_srai_epi32(c3, 6);
+            c5 = _mm256_srai_epi32(c5, 2); c6 = _mm256_srai_epi32(c6, 4); c7 = _mm256_srai_epi32(c7, 6);
+            store_ep(y, r, rows, 4, _mm_sub_epi32(hsum4(c0, c1, c2, c3), bias2), l);
+            store_ep(y, r + 4, rows, 4, _mm_sub_epi32(hsum4(c4, c5, c6, c7), bias2), l);
+        }
+        return;
+    }
+#endif
     for (int r = 0; r < rows; r += 8) {
         __m256i c0 = _mm256_setzero_si256(), c1 = c0, c2 = c0, c3 = c0;
         __m256i c4 = c0, c5 = c0, c6 = c0, c7 = c0;
@@ -456,6 +516,41 @@ static void matmul_i4(const Value *restrict m, const int8_t *restrict a, int32_t
     const __m128i bias8 = _mm_set1_epi32(8 * sum_a);
     const __m256i m0f = _mm256_set1_epi8(0x0f);
     const uint8_t *w = m->packed;
+#ifdef __AVXVNNI__
+    if (cp <= 65536) {
+        const __m256i mf0 = _mm256_set1_epi8((char)0xf0);
+        for (int r = 0; r < rows; r += 10) {
+            __m256i c0 = _mm256_setzero_si256(), c1 = c0, c2 = c0, c3 = c0, c4 = c0;
+            __m256i c5 = c0, c6 = c0, c7 = c0, c8 = c0, c9 = c0;
+            for (int j = 0; j < cp; j += 32) {
+                __m256i va = _mm256_load_si256((const __m256i *)(a + j));
+                __m256i p = _mm256_load_si256((const __m256i *)(w));
+                c0 = _mm256_dpbusd_epi32(c0, _mm256_and_si256(p, m0f), va);
+                c1 = _mm256_dpbusd_epi32(c1, _mm256_and_si256(p, mf0), va);
+                p = _mm256_load_si256((const __m256i *)(w + 32));
+                c2 = _mm256_dpbusd_epi32(c2, _mm256_and_si256(p, m0f), va);
+                c3 = _mm256_dpbusd_epi32(c3, _mm256_and_si256(p, mf0), va);
+                p = _mm256_load_si256((const __m256i *)(w + 64));
+                c4 = _mm256_dpbusd_epi32(c4, _mm256_and_si256(p, m0f), va);
+                c5 = _mm256_dpbusd_epi32(c5, _mm256_and_si256(p, mf0), va);
+                p = _mm256_load_si256((const __m256i *)(w + 96));
+                c6 = _mm256_dpbusd_epi32(c6, _mm256_and_si256(p, m0f), va);
+                c7 = _mm256_dpbusd_epi32(c7, _mm256_and_si256(p, mf0), va);
+                p = _mm256_load_si256((const __m256i *)(w + 128));
+                w += 160;
+                c8 = _mm256_dpbusd_epi32(c8, _mm256_and_si256(p, m0f), va);
+                c9 = _mm256_dpbusd_epi32(c9, _mm256_and_si256(p, mf0), va);
+            }
+            c1 = _mm256_srai_epi32(c1, 4); c3 = _mm256_srai_epi32(c3, 4);
+            c5 = _mm256_srai_epi32(c5, 4); c7 = _mm256_srai_epi32(c7, 4);
+            c9 = _mm256_srai_epi32(c9, 4);
+            store_ep(y, r, rows, 4, _mm_sub_epi32(hsum4(c0, c1, c2, c3), bias8), l);
+            store_ep(y, r + 4, rows, 4, _mm_sub_epi32(hsum4(c4, c5, c6, c7), bias8), l);
+            store_ep(y, r + 8, rows, 2, _mm_sub_epi32(hsum4(c8, c9, c8, c9), bias8), l);
+        }
+        return;
+    }
+#endif
     for (int r = 0; r < rows; r += 10) {
         __m256i c0 = _mm256_setzero_si256(), c1 = c0, c2 = c0, c3 = c0, c4 = c0;
         __m256i c5 = c0, c6 = c0, c7 = c0, c8 = c0, c9 = c0;
@@ -483,6 +578,39 @@ static void matmul_i4(const Value *restrict m, const int8_t *restrict a, int32_t
         store_ep(y, r + 8, rows, 2, _mm_sub_epi32(hsum4(c8, c9, c8, c9), bias8), l);
     }
 }
+
+#ifdef __AVXVNNI__
+__attribute__((noinline))
+static void matmul_u8(const Value *restrict m, const int8_t *restrict a, int32_t sum_a, int32_t *restrict y, const Line *l) {
+    int rows = m->n / m->cols, cp = m->cols_pad;
+    const __m128i bias128 = _mm_set1_epi32(128 * sum_a);
+    const uint8_t *w = m->packed;
+    for (int r = 0; r < rows; r += 12) {
+        __m256i c0 = _mm256_setzero_si256(), c1 = c0, c2 = c0, c3 = c0;
+        __m256i c4 = c0, c5 = c0, c6 = c0, c7 = c0;
+        __m256i c8 = c0, c9 = c0, c10 = c0, c11 = c0;
+        for (int j = 0; j < cp; j += 32) {
+            __m256i va = _mm256_load_si256((const __m256i *)(a + j));
+            c0  = _mm256_dpbusd_epi32(c0,  _mm256_load_si256((const __m256i *)(w)),       va);
+            c1  = _mm256_dpbusd_epi32(c1,  _mm256_load_si256((const __m256i *)(w + 32)),  va);
+            c2  = _mm256_dpbusd_epi32(c2,  _mm256_load_si256((const __m256i *)(w + 64)),  va);
+            c3  = _mm256_dpbusd_epi32(c3,  _mm256_load_si256((const __m256i *)(w + 96)),  va);
+            c4  = _mm256_dpbusd_epi32(c4,  _mm256_load_si256((const __m256i *)(w + 128)), va);
+            c5  = _mm256_dpbusd_epi32(c5,  _mm256_load_si256((const __m256i *)(w + 160)), va);
+            c6  = _mm256_dpbusd_epi32(c6,  _mm256_load_si256((const __m256i *)(w + 192)), va);
+            c7  = _mm256_dpbusd_epi32(c7,  _mm256_load_si256((const __m256i *)(w + 224)), va);
+            c8  = _mm256_dpbusd_epi32(c8,  _mm256_load_si256((const __m256i *)(w + 256)), va);
+            c9  = _mm256_dpbusd_epi32(c9,  _mm256_load_si256((const __m256i *)(w + 288)), va);
+            c10 = _mm256_dpbusd_epi32(c10, _mm256_load_si256((const __m256i *)(w + 320)), va);
+            c11 = _mm256_dpbusd_epi32(c11, _mm256_load_si256((const __m256i *)(w + 352)), va);
+            w += 384;
+        }
+        store_ep(y, r, rows, 4, _mm_sub_epi32(hsum4(c0, c1, c2, c3), bias128), l);
+        store_ep(y, r + 4, rows, 4, _mm_sub_epi32(hsum4(c4, c5, c6, c7), bias128), l);
+        store_ep(y, r + 8, rows, 4, _mm_sub_epi32(hsum4(c8, c9, c10, c11), bias128), l);
+    }
+}
+#endif
 
 __attribute__((noinline))
 static void matmul_i8(const Value *restrict m, const int32_t *restrict b, int32_t *restrict y, const Line *l) {
@@ -611,12 +739,15 @@ static void step(void) {
         case ROW: memcpy(y, a + (size_t)b[0] * values[l->a].cols, (size_t)n * sizeof(int32_t)); break;
         case MATMUL:
 #ifdef __AVX2__
-            if (l->fast == PK_I2 || l->fast == PK_I4) {
+            if (l->fast == PK_I2 || l->fast == PK_I4 || l->fast == PK_U8) {
                 Value *m = &values[l->a];
                 if (prep_id != l->b || prep_cp < m->cols_pad) {
                     prep_sum = prep_i8(b, scratch_i8, m->cols, m->cols_pad);
                     prep_id = l->b; prep_cp = m->cols_pad;
                 }
+#ifdef __AVXVNNI__
+                if (l->fast == PK_U8) { matmul_u8(m, scratch_i8, prep_sum, y, l); break; }
+#endif
                 if (l->fast == PK_I4) matmul_i4(m, scratch_i8, prep_sum, y, l);
                 else matmul_i2(m, scratch_i8, prep_sum, y, l);
                 break;
