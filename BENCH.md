@@ -153,26 +153,26 @@ here matches [ref.py](ref.py) bit for bit.
 Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 
 - **GPU (measured, NVML):** NVIDIA GeForce RTX 3090 board energy read directly from the hardware cumulative millijoule accumulator (`nvmlDeviceGetTotalEnergyConsumption` via `ctypes` on `libnvidia-ml.so.1`, zero external packages) over an uninterrupted 3.0 s window (`gpu.py` compiled CUDA backend, after 0.5 s steady-state warmup, bit-exact verified against [ref.py](ref.py)). True P8 idle is ~23.4 W.
-- **CPU (Intel RAPL, ready in `bench.py --energy`):** Reads `/sys/class/powercap/intel-rapl:0/energy_uj` (package) and `intel-rapl:0:0/energy_uj` (core) with wrap-around handling when readable. On this host `energy_uj` is `0400 root`, so CPU Watts/Joule rows are left unmeasured (`—`) rather than estimated—run `sudo python3 bench.py --energy ...` (or grant read access) to populate them.
+- **CPU (measured, Intel RAPL):** 12th Gen Intel Core i7-12700KF package energy read directly from `/sys/class/powercap/intel-rapl:0/energy_uj` (package idle: `7.3 W`, core idle: `5.5 W`, wrap-around handled) while running 1-core `cpu.c` bit-exact against [ref.py](ref.py) (`sudo .venv/bin/python3 bench.py --energy`). Package Watts (`28.5–38.4 W`) are divided by measured `cpu.c` compute steps/s (`J/step = pkg_W / steps_per_s`).
 - **FPGA (awaiting physical XC7K480T):** Wall/rail Watts and Joules/step will be measured and added here once the `YZCA-00338` board arrives.
 
-| Task | Model | GPU 1-stream W | GPU 1-stream s/s | GPU 1-stream J/step | GPU 1-stream s/J | GPU 1,024 W | GPU 1,024 s/s | GPU 1,024 J/step | GPU 1,024 s/J |
+| Task | Model | CPU 1-core W | CPU J/step (s/J) | GPU 1-stream W | GPU 1-stream s/s | GPU 1-stream J/step (s/J) | GPU 1,024 W | GPU 1,024 s/s | GPU 1,024 J/step (s/J) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Language | `tiny-16k-v4` | 152.8 W | 149,408 | 1.02 mJ | 978 | 185.7 W | 8,378,051 | 22.2 µJ | 45,119 |
-| Language | `tiny-16k-v3` | 151.1 W | 185,352 | 815.0 µJ | 1,227 | 186.7 W | 8,966,390 | 20.8 µJ | 48,022 |
-| Language | `levels3-units404` | 173.5 W | 83,965 | 2.07 mJ | 484 | 238.0 W | 7,122,930 | 33.4 µJ | 29,933 |
-| Language | `mingru6-ecp5` | 165.5 W | 26,852 | 6.17 mJ | 162 | 241.8 W | 3,889,645 | 62.2 µJ | 16,088 |
-| Language | `mingru6-gf180` | 170.4 W | 25,879 | 6.58 mJ | 152 | 274.5 W | 3,264,028 | 84.1 µJ | 11,891 |
-| Language | `mingru7-units448-k7` | 198.9 W | 17,700 | **11.24 mJ** | 89 | 317.4 W | 1,595,381 | **199.0 µJ** | 5,026 |
-| Chess | `chess-tiny-16k` | 154.7 W | 30,204 | 5.12 mJ | 195 | 298.9 W | 13,047,868 | 22.9 µJ | 43,660 |
-| Chess | `chess-ecp5` | 177.8 W | 53,144 | 3.35 mJ | 299 | 320.7 W | 8,293,641 | 38.7 µJ | 25,865 |
-| Chess | `chess-gf180` | 175.2 W | 40,452 | 4.33 mJ | 231 | 349.9 W | 6,657,541 | 52.5 µJ | 19,030 |
-| Chess | `chess-k7` | 202.8 W | 26,133 | **7.76 mJ** | 129 | 365.0 W | 2,593,153 | **140.8 µJ** | 7,104 |
-| Driving | `driving-tiny-16k-2x2` | 153.3 W | 277,342 | 552.9 µJ | 1,809 | 178.0 W | 26,630,322 | 6.7 µJ | 149,640 |
-| Driving | `driving-tiny-16k-v2` | 153.3 W | 251,695 | 609.1 µJ | 1,642 | 178.7 W | 26,387,829 | 6.8 µJ | 147,677 |
-| Driving | `driving-ecp5-v2` | 164.7 W | 42,088 | 3.91 mJ | 256 | 272.7 W | 7,885,936 | 34.6 µJ | 28,922 |
-| Driving | `driving-gf180-v4` | 175.5 W | 37,618 | 4.67 mJ | 214 | 321.0 W | 5,582,851 | 57.5 µJ | 17,392 |
-| Driving | `driving-gf180-v5` | 165.8 W | 24,318 | 6.82 mJ | 147 | 307.0 W | 3,937,349 | 78.0 µJ | 12,826 |
-| Driving | `driving-k7-v2` | 193.7 W | 18,196 | **10.64 mJ** | 94 | 334.4 W | 1,785,204 | **187.3 µJ** | 5,339 |
+| Language | `tiny-16k-v4` | 30.2 W | 29.3 µJ (34,152) | 152.8 W | 149,408 | 1.02 mJ (978) | 185.7 W | 8,378,051 | 22.2 µJ (45,119) |
+| Language | `tiny-16k-v3` | 28.5 W | 25.7 µJ (38,939) | 151.1 W | 185,352 | 815.0 µJ (1,227) | 186.7 W | 8,966,390 | 20.8 µJ (48,022) |
+| Language | `levels3-units404` | 34.4 W | 152.9 µJ (6,540) | 173.5 W | 83,965 | 2.07 mJ (484) | 238.0 W | 7,122,930 | 33.4 µJ (29,933) |
+| Language | `mingru6-ecp5` | 34.0 W | 194.8 µJ (5,134) | 165.5 W | 26,852 | 6.17 mJ (162) | 241.8 W | 3,889,645 | 62.2 µJ (16,088) |
+| Language | `mingru6-gf180` | 36.6 W | 467.7 µJ (2,138) | 170.4 W | 25,879 | 6.58 mJ (152) | 274.5 W | 3,264,028 | 84.1 µJ (11,891) |
+| Language | `mingru7-units448-k7` | 37.3 W | **2.28 mJ** (439) | 198.9 W | 17,700 | **11.24 mJ** (89) | 317.4 W | 1,595,381 | **199.0 µJ** (5,026) |
+| Chess | `chess-tiny-16k` | 33.9 W | 52.4 µJ (19,091) | 154.7 W | 30,204 | 5.12 mJ (195) | 298.9 W | 13,047,868 | 22.9 µJ (43,660) |
+| Chess | `chess-ecp5` | 34.4 W | 161.8 µJ (6,180) | 177.8 W | 53,144 | 3.35 mJ (299) | 320.7 W | 8,293,641 | 38.7 µJ (25,865) |
+| Chess | `chess-gf180` | 34.4 W | 382.0 µJ (2,618) | 175.2 W | 40,452 | 4.33 mJ (231) | 349.9 W | 6,657,541 | 52.5 µJ (19,030) |
+| Chess | `chess-k7` | 37.9 W | **2.23 mJ** (449) | 202.8 W | 26,133 | **7.76 mJ** (129) | 365.0 W | 2,593,153 | **140.8 µJ** (7,104) |
+| Driving | `driving-tiny-16k-2x2` | 34.5 W | 7.4 µJ (135,774) | 153.3 W | 277,342 | 552.9 µJ (1,809) | 178.0 W | 26,630,322 | 6.7 µJ (149,640) |
+| Driving | `driving-tiny-16k-v2` | 34.4 W | 7.8 µJ (128,303) | 153.3 W | 251,695 | 609.1 µJ (1,642) | 178.7 W | 26,387,829 | 6.8 µJ (147,677) |
+| Driving | `driving-ecp5-v2` | 35.1 W | 156.5 µJ (6,391) | 164.7 W | 42,088 | 3.91 mJ (256) | 272.7 W | 7,885,936 | 34.6 µJ (28,922) |
+| Driving | `driving-gf180-v4` | 35.8 W | 420.5 µJ (2,378) | 175.5 W | 37,618 | 4.67 mJ (214) | 321.0 W | 5,582,851 | 57.5 µJ (17,392) |
+| Driving | `driving-gf180-v5` | 36.2 W | 476.6 µJ (2,098) | 165.8 W | 24,318 | 6.82 mJ (147) | 307.0 W | 3,937,349 | 78.0 µJ (12,826) |
+| Driving | `driving-k7-v2` | 38.4 W | **2.29 mJ** (436) | 193.7 W | 18,196 | **10.64 mJ** (94) | 334.4 W | 1,785,204 | **187.3 µJ** (5,339) |
 
-*(Honest takeaway: Hardening `gpu.py` with a persistent cooperative `__dp4a` kernel cut 1-stream RTX 3090 energy by 9–12× down to **7.8–11.2 mJ/step** (`89–129 steps/J`) across the K7 flagships; physical K7 wall/rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), which decisively beats any 28 nm FPGA on batched energy per step. Winning batched energy requires custom silicon beyond an FPGA—and on our hardened 130 nm IHP SG13G2 logic-ROM ASICs above, post-layout OpenSTA already beats the 1,024-stream RTX 3090 by **35–97×** on energy per step (`75.2 nJ` vs `6.7 µJ` on `driving-tiny-16k-2x2`, `236.2 nJ` vs `22.9 µJ` on `chess-tiny-16k`, `633.2 nJ` vs `22.2 µJ` on `tiny-16k-v4`) and beats 1-stream RTX 3090 by **1,610–21,700×**!)*
+*(Honest takeaway: On 1-stream inference across the K7 flagships, a single AVX-VNNI core of an i7-12700KF (`37.3–38.4 W`, **`2.23–2.29 mJ/step`**) already beats the hardened 1-stream RTX 3090 (`7.76–11.24 mJ/step`) by **3.5–4.9×** on energy per step; physical XC7K480T rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), beating 1-core CPU by **11.5–15.8×** and decisively beating any 28 nm FPGA on batched energy per step. Winning batched energy requires custom silicon beyond an FPGA—and on our hardened 130 nm IHP SG13G2 logic-ROM ASICs above, post-layout OpenSTA beats 1-core CPU by **46–222×**, beats the 1,024-stream RTX 3090 by **35–97×** (`75.2 nJ` vs `6.7 µJ` on `driving-tiny-16k-2x2`, `236.2 nJ` vs `22.9 µJ` on `chess-tiny-16k`, `633.2 nJ` vs `22.2 µJ` on `tiny-16k-v4`), and beats 1-stream RTX 3090 by **1,610–21,700×**!)*
