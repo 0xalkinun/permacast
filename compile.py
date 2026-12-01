@@ -741,7 +741,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             read = f"base = {K}'d{mat_offset[stream['mat_w']]}; a = j >> {lv}; t = {lane(b, J_RD)}; "
             stream_op = len(ops)
             operation(f"stream_argmax {y} {stream['mat_w']} {b}", y, stream['N'], max(cols, S),
-                      read, end=cols - 1, late=3)
+                      read, end=cols - 1, late=2)
         else:
             op, (a, *rest) = code_by_y[y]
             comment, rows = ' '.join(map(str, (op, y, a, *rest))), words(size[y])
@@ -966,13 +966,13 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         stream_block = (
             '    // Fused streaming argmax head (zero length-N output/sampling RAM).\n'
             + '\n'.join(s_exprs) + '\n'
-            + f'    reg signed [{s_tw - 1}:0] s_val, s_best;\n'
-            + f'    reg [{s_ib - 1}:0] s_idx, s_ix;\n'
-            + f'    wire s_better = (s_idx == 0) || (s_val > s_best);\n'
+            + f'    reg signed [{s_tw - 1}:0] s_best;\n'
+            + f'    reg [{s_ib - 1}:0] s_ix;\n'
+            + f'    wire [{s_ib - 1}:0] s_idx = {s_i}[{s_ib - 1}:0];\n'
+            + f'    wire s_better = (s_idx == 0) || (s_{stream["target"]} > s_best);\n'
             + f'    wire [{s_ib - 1}:0] s_win = s_better ? s_idx : s_ix;\n'
             + f'    always @(posedge clk) begin\n'
-            + f'        if (put[{RD + 2}] && op == {stream_op}) begin s_val <= s_{stream["target"]}; s_idx <= {s_i}[{s_ib - 1}:0]; end\n'
-            + f'        if (put[{RD + 3}] && op == {stream_op}) begin s_best <= s_better ? s_val : s_best; s_ix <= s_win; end\n'
+            + f'        if (put[{RD + 2}] && op == {stream_op}) begin s_best <= s_better ? s_{stream["target"]} : s_best; s_ix <= s_win; end\n'
             + f'    end\n'
         )
     in_block = ''
@@ -1146,7 +1146,14 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             and len(ip_lags) <= 1 and ip_ok
         )
         if is_sr:
-            memories.append(f'    reg [{bw - 1}:0] m_r{b} [0:{bd - 1}], d_r{b};')
+            sr_mat_ip = has_mat and any(
+                i in readers_list and ops[i][1] in slot and slot[ops[i][1]] in mset and stored.get(ops[i][1]) == i
+                for i in range(len(ops))
+            )
+            sr_alias_d = (not ip_ops) and (not sr_mat_ip) and (not (has_mat and ep_pipe == 2 and any(
+                i in readers_list and i > 0 and ops[i - 1][1] in slot and slot[ops[i - 1][1]] in mset
+                for i in range(len(ops))
+            )))
             distinct_rds = sorted({op_read_depth[i] for i in readers_list}) if readers_list else [bd]
             if len(distinct_rds) == 1:
                 tap_expr = f'm_r{b}[{bd - distinct_rds[0]}]'
@@ -1157,7 +1164,12 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                     tap_arms.append(f'({ops_for_len}) ? m_r{b}[{bd - rd_len}] : ')
                 tap_expr = ''.join(tap_arms) + f'm_r{b}[{bd - distinct_rds[0]}]'
             sr_decls.append(f'    wire [{bw - 1}:0] sr_hd_{b} = {tap_expr};')
-            reads.append(f'        d_r{b} <= sr_hd_{b};')
+            if sr_alias_d:
+                memories.append(f'    reg [{bw - 1}:0] m_r{b} [0:{bd - 1}];')
+                sr_decls.append(f'    wire [{bw - 1}:0] d_r{b} = m_r{b}[{bd - 1}];')
+            else:
+                memories.append(f'    reg [{bw - 1}:0] m_r{b} [0:{bd - 1}], d_r{b};')
+                reads.append(f'        d_r{b} <= sr_hd_{b};')
             if writers_list:
                 sr_decls.append(f'    wire [{bw - 1}:0] r_r{b};')
                 packs.append(f'        assign r_r{b} = r[{bw - 1}:0];')
@@ -1237,7 +1249,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             pad = f"{bw - s_ib}'d0, " if bw > s_ib else ''
             val_expr = f'{{{pad}s_win}}' if bw > s_ib else f's_win[{bw - 1}:0]'
             st_off = s_off[slot[stream['choice']]]
-            reads.append(f'        {prefix}if (put[{RD + 3}] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
+            reads.append(f'        {prefix}if (put[{RD + 2}] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
         if writers:
             prefix = 'else ' if (has_mat or has_stream) else ''
             reads.append(f'        {prefix}if (put[{RD} + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
@@ -1292,17 +1304,22 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     P_PROD = min(32, TA + M)
     P_SUM = min(32, P_PROD + lu)
     if U == 1:
+        TA_MAT = max([TA] + ([width[stream['mat_x']]] if stream is not None else []))
+        BT_W = min(A, TA_MAT)
+        BT3_W = min(A, TA_MAT + 2)
+        bt_ext = f'{{{{{A - BT_W}{{bt3[{BT_W - 1}]}}}}, bt3}}' if A > BT_W else 'bt3'
+        bt3x_ext = f'{{{{{A - BT3_W}{{bt3x[{BT3_W - 1}]}}}}, bt3x}}' if A > BT3_W else 'bt3x'
         if M <= 3:
             if M == 1:
-                mag_line = f"        wire [{A - 1}:0] term = w[0] ? ~bt3 : {A}'d0;"
+                mag_line = f"        wire [{A - 1}:0] term = w[0] ? ~({bt_ext}) : {A}'d0;"
                 sub = 'w[0]'
             elif M == 2:
-                mag_line = (f"        wire signed [{A - 1}:0] mag = w[0] ? bt3 : (w[1] ? bt3 <<< 1 : {A}'sd0);\n"
+                mag_line = (f"        wire signed [{A - 1}:0] mag = w[0] ? $signed(bt3) : (w[1] ? ($signed({bt_ext}) <<< 1) : {A}'sd0);\n"
                             f'        wire [{A - 1}:0] term = w[1] ? ~mag : mag;')
                 sub = 'w[1]'
             else:
-                mag_line = (f"        wire signed [{A - 1}:0] mag = w[1:0] == 2'd0 ? (w[2] ? bt3 <<< 2 : {A}'sd0) : "
-                            f"w[1:0] == (w[2] ? 2'd3 : 2'd1) ? bt3 : w[1:0] == 2'd2 ? bt3 <<< 1 : bt3x;\n"
+                mag_line = (f"        wire signed [{A - 1}:0] mag = w[1:0] == 2'd0 ? (w[2] ? ($signed({bt_ext}) <<< 2) : {A}'sd0) : "
+                            f"w[1:0] == (w[2] ? 2'd3 : 2'd1) ? $signed(bt3) : w[1:0] == 2'd2 ? ($signed({bt_ext}) <<< 1) : $signed({bt3x_ext});\n"
                             f'        wire [{A - 1}:0] term = w[2] ? ~mag : mag;')
                 sub = 'w[2]'
             mac_body = (f'{mag_line}\n'
@@ -1312,21 +1329,21 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         else:
             acc_expr = f"(bzero3 ? {A}'sd0 : $signed(b_accs[p*{A} +: {A}]))"
             mac_body = f'        assign b_sums[p*{A} +: {A}] = {acc_expr} + $signed(w) * bt3;'
-        ta3_wire = f'    wire signed [{A - 1}:0] ta3 = ta + (ta <<< 1);\n' if M == 3 else ''
-        ta3_port = f'    input signed [{A - 1}:0] ta3,\n' if M == 3 else ''
+        ta3_wire = f'    wire signed [{BT3_W - 1}:0] ta3 = ta + (ta <<< 1);\n' if M == 3 else ''
+        ta3_port = f'    input signed [{BT3_W - 1}:0] ta3,\n' if M == 3 else ''
         ta3_arg = ' ta3,' if M == 3 else ''
-        bt3x_decl = f'    reg signed [{A - 1}:0] bt3x;\n' if M == 3 else ''
+        bt3x_decl = f'    reg signed [{BT3_W - 1}:0] bt3x;\n' if M == 3 else ''
         bt3x_assign = ' bt3x <= ta3;' if M == 3 else ''
         if S == 1:
             bank_module = f'''(* keep_hierarchy *)
 module permacast_bank (
     input clk, rst, zero2, keep2, v2, put2, shift_next,
-    input signed [{A - 1}:0] ta,
+    input signed [{BT_W - 1}:0] ta,
 {ta3_port}    input [{B * M - 1}:0] bw3,
     input [{B * A - 1}:0] shift_in,
     output [{B * A - 1}:0] b_outs
 );
-    reg signed [{A - 1}:0] bt3;
+    reg signed [{BT_W - 1}:0] bt3;
 {bt3x_decl}    reg bzero3, bkeep3, bv3;
     reg [{B * A - 1}:0] b_accs;
     wire [{B * A - 1}:0] b_sums;
@@ -1348,12 +1365,12 @@ endmodule'''
             bank_module = f'''(* keep_hierarchy *)
 module permacast_bank (
     input clk, rst, zero2, keep2, v2, put2, shift_next,
-    input signed [{A - 1}:0] ta,
+    input signed [{BT_W - 1}:0] ta,
 {ta3_port}    input [{B * M - 1}:0] bw3,
     input [{B * A - 1}:0] shift_in,
     output reg [{B * A - 1}:0] b_outs
 );
-    reg signed [{A - 1}:0] bt3;
+    reg signed [{BT_W - 1}:0] bt3;
 {bt3x_decl}    reg bzero3, bkeep3, bv3, bput3, bshift;
     reg [{B * A - 1}:0] b_accs;
     wire [{B * A - 1}:0] b_sums;
@@ -1372,7 +1389,7 @@ module permacast_bank (
         if (rst) begin bv3 <= 0; bput3 <= 0; bshift <= 0; end
     end
 endmodule'''
-        bank_inst = f'''    wire signed [{A - 1}:0] ta = t;
+        bank_inst = f'''    wire signed [{BT_W - 1}:0] ta = t[{BT_W - 1}:0];
 {ta3_wire}    wire zero2 = j{RD} == 0, keep2 = j{RD} > jend;
     wire v2 = {RD + 1} <= {RD} + deep && v[{RD}], put2 = v2 && put[{RD}] && mat;
     wire shift_next = {"(put[" + str(RD + 1) + "] && mat) ? 1'b1 : (left > 1)" if S > 1 else "1'b0"};
@@ -1792,7 +1809,7 @@ module permacast (
     reg run{', zero3' if has_argmax else ''};
     wire [{T}:0] v_ext = {{v, run}};
     integer s{', sr_k' if sr_decls else ''};
-    reg signed [{TW - 1}:0] t3;
+    reg signed [{width[m.output] - 1}:0] t3;
     reg [{mat_w - 1}:0] w3;
 {f'    reg [{V * W - 1}:0] u3;{nl}' if has_argmax else ''}{f'    reg [{LV - 1}:0] tail3;{nl}' if has_argmax else ''}{rand_block}
     // The store engine: left words of outs_w, the sums of a row of the matrix
@@ -1868,7 +1885,7 @@ module permacast (
             v[s] <= s <= {RD} + deep && v[s - 1]; put[s] <= s <= {RD} + deep && put[s - 1];
         end
         i1 <= i; i2 <= i1;{' i3 <= i2;' if need_i3 else ''}{' i4 <= i3;' if need_i4 else ''} j1 <= j;{' j2 <= j1;' if need_j2 else ''}{' j3 <= j2;' if (has_argmax and RD == 2) else ''}{f' zero3 <= j{RD} == 0;' if has_argmax else ''}
-        t3 <= t; w3 <= {'mat_d' if mats else '0'};{' u3 <= u; tail3 <= tail;' if has_argmax else ''}
+        t3 <= t[{width[m.output] - 1}:0]; w3 <= {'mat_d' if mats else '0'};{' u3 <= u; tail3 <= tail;' if has_argmax else ''}
         if (put[{RD} + deep]) o <= o + 1;
 {f'        if (better) begin best <= max{2 * V - 2}; ix <= at{2 * V - 2}; end{nl}' if has_argmax else ''}{f'        if (v[{RD}] && ({draws})) g <= {f"g{V}" if rand_aligned else f"gs[32 * (v_ext[{RD - 1}] ? {V - 1} : tail) +: 32]"};{nl}' if active_rand else ''}{stream_g_update}        if (rst) begin
             op <= 0; run <= 0; v <= 0; put <= 0; i <= 0; j <= 0; k <= 0; o <= 0;{' g <= seed;' if has_rand else ''}
