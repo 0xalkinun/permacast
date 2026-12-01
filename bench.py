@@ -278,15 +278,20 @@ def measure_model(path, valid):
             quality, *(f'{round(n):,}' for n in (max(speeds), alone, together))]
 
 
-def measure_chip(path, lanes, vector):
+def measure_chip(path, lanes, vector, unroll=1):
     """The speed and size of a model's chip, with its matrix and vector lanes."""
     text = path.read_text()
     model = Model(text)
     data = inputs(model, 8)
     vec = model.shape[model.input][0] if model.shape[model.input] else 0
+    nextpnr = ROOT / '.venv/bin/nextpnr-ecp5'
+    nextpnr_bin = str(nextpnr) if nextpnr.is_file() else 'nextpnr-ecp5'
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'in').write_bytes(encode_inputs(model, data))
-        run(sys.executable, ROOT / 'compile.py', path.resolve(), '.', str(lanes), str(vector), cwd=tmp)
+        cmd = [sys.executable, ROOT / 'compile.py', path.resolve(), '.', str(lanes), str(vector)]
+        if unroll > 1:
+            cmd.append(str(unroll))
+        run(*cmd, cwd=tmp)
         run('verilator', '--binary', '-Wno-WIDTH', '-j', '0', '--top', 'tb', ROOT / 'tb.v',
             'permacast.v', '--Mdir', 'obj', '-o', 'sim', cwd=tmp)
         sim_args = ['./obj/sim', '+in=in', '+out=out', *([f'+vec={vec}'] if vec else [])]
@@ -294,7 +299,7 @@ def measure_chip(path, lanes, vector):
         assert Path(tmp, 'out').read_text() == outputs(text, data), f'{path}: the chip differs from the reference'
         run('yosys', '-q', '-p', 'read_verilog permacast.v; synth_ecp5 -top permacast -json synth.json', cwd=tmp)
         try:
-            run('nextpnr-ecp5', '--85k', '--package', 'CABGA381', '--json', 'synth.json', '--seed', '1',
+            run(nextpnr_bin, '--85k', '--package', 'CABGA381', '--json', 'synth.json', '--seed', '1',
                 '--lpf-allow-unconstrained', '--timing-allow-fail', '--report', 'report.json', cwd=tmp,
                 timeout=ROUTE)
         except subprocess.TimeoutExpired:
@@ -308,6 +313,37 @@ def measure_chip(path, lanes, vector):
     cells = [report['utilization'][c]['used'] for c in ('TRELLIS_COMB', 'TRELLIS_FF', 'DP16KD', 'MULT18X18D')]
     speed = round(clock * 1e6 / ticks)
     return [path.stem, lanes, vector, f'{ticks:,}', f'{clock:.1f}', f'{speed:,}', *(f'{n:,}' for n in cells)]
+
+
+def run_ecp5_bench(paths, lanes=256, vector=8, unroll=2, save=None, compare=None):
+    """Real routed Lattice ECP5-85F P&R loop (Track 2: Compiler Golf, default levels3-units404)."""
+    prev = json.loads(Path(compare).read_text()) if compare else None
+    models = paths or [ROOT / 'models/levels3-units404.pc']
+    results, rows, ratios = {}, [], []
+    for p in models:
+        row = measure_chip(p, lanes, vector, unroll=unroll)
+        if len(row) < 10:
+            rows.append([p.stem, f'{lanes}×{vector}×{unroll}', row[3], row[4], '—', '—', '—', '—', '—'])
+            continue
+        ticks = int(row[3].replace(',', ''))
+        clock = float(row[4])
+        speed = int(row[5].replace(',', ''))
+        rec = {'L': lanes, 'V': vector, 'U': unroll, 'ticks': ticks, 'mhz': clock, 'steps_per_s': speed,
+               'luts': int(row[6].replace(',', '')), 'ffs': int(row[7].replace(',', '')),
+               'brams': int(row[8].replace(',', '')), 'muls': int(row[9].replace(',', ''))}
+        results[p.stem] = rec
+        s_str = f'{speed:,}'
+        if prev and p.stem in prev and prev[p.stem].get('steps_per_s', 0) > 0:
+            ratio = speed / prev[p.stem]['steps_per_s']
+            ratios.append(ratio)
+            s_str = f'{speed:,} ({ratio:.3f}×)'
+        rows.append([p.stem, f'{lanes}×{vector}×{unroll}', row[3], row[4], s_str, row[6], row[7], row[8], row[9]])
+    if prev and ratios:
+        gm = float(np.exp(np.mean(np.log(ratios))))
+        rows.append(['**geomean**', '', '', '', f'**{gm:.3f}×**', '', '', '', ''])
+    print(table(['Model', 'L×V×U', 'Ticks/step', 'MHz', 'Steps/s', 'LUTs', 'FFs', 'BRAMs', 'Muls'], rows), end='')
+    if save:
+        Path(save).write_text(json.dumps(results, indent=2) + '\n')
 
 
 def table(columns, rows):
@@ -672,18 +708,24 @@ if __name__ == '__main__':
     parser.add_argument('--fast', action='store_true', help='fast bit-exact verify + baseline speed loop')
     parser.add_argument('--rtl', action='store_true', help='fast bit-exact Verilator tick (+ optional XC7 synth) loop')
     parser.add_argument('--tiny-rtl', action='store_true', help='fast bit-exact Verilator + SG13G2 ASIC area/LTP loop')
+    parser.add_argument('--ecp5', action='store_true', help='real routed ECP5-85F P&R loop (Track 2 Compiler Golf)')
     parser.add_argument('--liberty', type=Path, help='path to SG13G2 .lib for --tiny-rtl')
-    parser.add_argument('--vector', type=int, help='override vector lanes for --rtl')
-    parser.add_argument('--unroll', type=int, default=None, help='override K-unroll factor for --rtl')
+    parser.add_argument('--vector', type=int, help='override vector lanes for --rtl/--ecp5')
+    parser.add_argument('--unroll', type=int, default=None, help='override K-unroll factor for --rtl/--ecp5')
     parser.add_argument('--synth-k7', action='store_true', help='run Yosys XC7 synthesis in --rtl')
     parser.add_argument('--only', choices=['all', 'cpu', 'gpu'], default='all', help='subset for --fast')
-    parser.add_argument('--save', type=Path, help='save JSON metrics from --fast/--rtl/--tiny-rtl')
-    parser.add_argument('--compare', type=Path, help='compare --fast/--rtl/--tiny-rtl against a saved JSON')
+    parser.add_argument('--save', type=Path, help='save JSON metrics from --fast/--rtl/--tiny-rtl/--ecp5')
+    parser.add_argument('--compare', type=Path, help='compare --fast/--rtl/--tiny-rtl/--ecp5 against a saved JSON')
     parser.add_argument('--energy', action='store_true', help='measure NVML GPU + RAPL CPU Watts and Joules/step')
     parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
     parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy/--fast')
     parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
     args = parser.parse_args()
+    if args.ecp5:
+        L_val = args.lanes[0] if len(args.lanes) == 1 else 256
+        run_ecp5_bench(args.models, lanes=L_val, vector=args.vector or 8, unroll=args.unroll or 2,
+                       save=args.save, compare=args.compare)
+        sys.exit(0)
     if args.tiny_rtl:
         run_tiny_rtl_bench(args.models, liberty=args.liberty, save=args.save, compare=args.compare)
         sys.exit(0)
