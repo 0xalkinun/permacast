@@ -601,9 +601,12 @@ def _resolve_liberty(liberty=None):
     cand = ROOT / 'data/sg13g2_stdcell_typ_1p20V_25C.lib'
     if cand.is_file():
         return cand.resolve()
+    ciel = sorted(Path.home().glob('.ciel/ciel/ihp-sg13g2/versions/*/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib'))
+    if ciel:
+        return ciel[-1].resolve()
     raise FileNotFoundError(
         'SG13G2 liberty file not found; pass --liberty PATH, set PERMACAST_LIBERTY, '
-        'or place sg13g2_stdcell_typ_1p20V_25C.lib in data/'
+        'install ihp-sg13g2 via ciel, or place sg13g2_stdcell_typ_1p20V_25C.lib in data/'
     )
 
 
@@ -720,6 +723,7 @@ if __name__ == '__main__':
     parser.add_argument('--seconds', type=float, default=3.0, help='steady-state measurement window for --energy')
     parser.add_argument('--streams', type=int, default=STREAMS, help='batched GPU streams for --energy/--fast')
     parser.add_argument('--json', type=Path, help='optional JSON output path for --energy')
+    parser.add_argument('--write-bench', action='store_true', help='overwrite BENCH.md (default prints to stdout)')
     args = parser.parse_args()
     if args.ecp5:
         L_val = args.lanes[0] if len(args.lanes) == 1 else 256
@@ -747,7 +751,7 @@ if __name__ == '__main__':
     models = [measure_model(p, args.valid) for p in args.models]  # one at a time, since they are timed
     with ProcessPoolExecutor(BUILDS) as pool:
         chips = list(pool.map(measure_chip, *zip(*[(p, n, vector_lanes(n)) for p in args.models for n in args.lanes])))
-    (ROOT / 'BENCH.md').write_text(
+    report = (
         '# Bench\n\n'
         + paragraph('What the compiler makes of each model, written by `python bench.py`. Every chip and '
                     'every CPU run here matches the reference exactly.')
@@ -771,3 +775,7 @@ if __name__ == '__main__':
                     f"{version('nextpnr-ecp5', '--version')} at seed 1.", '  ')
         + '\n' + table(['Model', 'Matrix lanes', 'Vector lanes', 'Ticks per step', 'Clock, MHz', 'Steps per second',
                         'Logic cells', 'Flip-flops', 'Block RAMs', 'Multipliers'], chips))
+    if args.write_bench:
+        (ROOT / 'BENCH.md').write_text(report)
+    else:
+        print(report, end='')

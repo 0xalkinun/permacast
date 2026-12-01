@@ -593,12 +593,17 @@ out y
     for check in checks:
         check.result()
 
-# Verify Tiny Tapeout wrapper (boards/tt-ihp.v) lints cleanly with chip.v + --tiny permacast.v.
+# Verify Tiny Tapeout wrapper (boards/tt-ihp.v) lints cleanly with chip.v + --tiny permacast.v
+# (plus strict Verilog-2005 check via iverilog when installed, e.g. in CI).
+import shutil
 with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp) / 'm.pc').write_text(tiny_stream)
     subprocess.run([sys.executable, ROOT / 'compile.py', 'm.pc', '.', '1', '1', '--tiny'], cwd=tmp, check=True)
     subprocess.run(['verilator', '--lint-only', '-Wno-WIDTH', '--top-module', 'tt_um_permacast',
                     ROOT / 'boards/tt-ihp.v', ROOT / 'chip.v', 'permacast.v'], cwd=tmp, check=True, capture_output=True)
+    if shutil.which('iverilog'):
+        subprocess.run(['iverilog', '-g2005', '-o', 'sim.vvp', '-s', 'tt_um_permacast',
+                        ROOT / 'boards/tt-ihp.v', ROOT / 'chip.v', 'permacast.v'], cwd=tmp, check=True, capture_output=True)
 
 # Verify shared demo Runner and energy helper math (zero extra CI deps).
 from bench import fmt_energy, rapl_delta_uj
