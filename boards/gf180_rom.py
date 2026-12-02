@@ -4,12 +4,12 @@
 Zero external dependencies (Python stdlib only). Given a Permacast Verilog
 $readmemh .hex weight file, emits a complete, DRC/LVS-ready GF180MCU macro:
 
-  <name>_array.gds    Custom 1T diffusion-programmed NOR array + PMOS precharge
+  <name>_array.gds    Custom 1T diffusion-programmed NOR array + 4-finger PMOS precharge
   <name>_array.spice  Exact transistor-level SPICE netlist for KLayout LVS
   <name>_array.lef    LEF 5.7 abstract block view for OpenROAD / LibreLane
-  <name>_array__tt_025C_{3v30,5v00}.lib  Analytic PDK-parameterized Liberty view
-  <name>.v            Synchronous Permacast ROM wrapper + bit-exact sim model
-  <name>_metrics.json Area, density, wafer.space capacity, access time, energy
+  <name>_array__{tt,ss,ff}.lib  BSIM3-calibrated multi-corner Liberty timing/power views
+  <name>.v            2-stage clocked precharge-evaluate Permacast ROM wrapper + sim model
+  <name>_metrics.json Area, density, wafer.space capacity, SPICE-calibrated timing & energy
 
 Bit programming:
   bit == 0 -> NMOS present under WL[r] (pulls precharged BL[c] to VSS)
@@ -49,7 +49,10 @@ L_DUALGATE = (55, 0)
 L_V5_XTOR  = (112, 1)
 
 # Process rules (all geometry in integer nanometers on the 5 nm GF180MCU grid)
-# Electrical params taken directly from gf180mcuD sm141064.spice & mcu7t5v0__nom.tlef
+# BSIM3 timing/capacitance parameters fitted directly to ngspice transient runs
+# on official gf180mcuD design.ngspice + sm141064.ngspice (N_PRE = 4 PMOS fingers).
+N_PRE = 4  # Stacked parallel PMOS precharge fingers per bitline (4x precharge drive, <1% area)
+
 RULES = {
     '3p3': dict(
         vdd=3.3, corner='tt_025C_3v30',
@@ -59,9 +62,20 @@ RULES = {
         tap_every=24,                   # 15.36 um span -> max 7.68 um < 20 um DF.14_LV
         nwell_enc_p=460, nwell_enc_n=160, nwell_sp_n=460,
         dg_enc_comp=0, dg_enc_poly=0,
-        # BSIM3 typical parameters (sm141064.spice)
-        toxe_n=8.0e-9, vth_n=0.71, u0_n=0.0237, rdsw_n=530.0, cgdo_n=0.10e-15,
-        toxe_p=7.9e-9, vth_p=0.75, u0_p=0.0077, rdsw_p=466.0, cgdo_p=0.124e-15,
+        corners={
+            'tt': dict(name='tt_025C_3v30', vdd=3.30, temp=25.0,
+                       c_drain_ff=0.3511, c_pre_drain_ff=3.001, c_gate_n_ff=0.4919, c_gate_p_ff=0.5026,
+                       rn_acc=7.7956, ks_acc=0.1661, t0_acc=0.0104, rn_fall=16.2094, ks_fall=0.0000, t0_fall=0.0000,
+                       rp_pre=5.3702, ks_pre=0.0620, t0_pre=0.0245, rp_rise=9.7280, ks_rise=0.0285, t0_rise=0.0033),
+            'ss': dict(name='ss_125C_3v00', vdd=3.00, temp=125.0,
+                       c_drain_ff=0.3754, c_pre_drain_ff=3.060, c_gate_n_ff=0.4964, c_gate_p_ff=0.4907,
+                       rn_acc=11.4622, ks_acc=0.2216, t0_acc=0.0173, rn_fall=24.4977, ks_fall=0.0000, t0_fall=0.0000,
+                       rp_pre=7.9094, ks_pre=0.0520, t0_pre=0.0288, rp_rise=14.5823, ks_rise=0.0329, t0_rise=0.0000),
+            'ff': dict(name='ff_n40C_3v60', vdd=3.60, temp=-40.0,
+                       c_drain_ff=0.3288, c_pre_drain_ff=3.283, c_gate_n_ff=0.4869, c_gate_p_ff=0.5162,
+                       rn_acc=5.9210, ks_acc=0.1246, t0_acc=0.0042, rn_fall=12.0739, ks_fall=0.0092, t0_fall=0.0000,
+                       rp_pre=3.9266, ks_pre=0.0632, t0_pre=0.0177, rp_rise=6.9931, ks_rise=0.0387, t0_rise=0.0077),
+        },
     ),
     '5p0': dict(
         vdd=5.0, corner='tt_025C_5v00',
@@ -71,9 +85,20 @@ RULES = {
         tap_every=16,                   # 11.52 um span -> max 5.76 um < 15 um DF.14_MV
         nwell_enc_p=640, nwell_enc_n=200, nwell_sp_n=640,
         dg_enc_comp=260, dg_enc_poly=420,
-        # BSIM3 typical parameters (sm141064.spice)
-        toxe_n=15.2e-9, vth_n=0.67, u0_n=0.0525, rdsw_n=2175.0, cgdo_n=0.10e-15,
-        toxe_p=15.6e-9, vth_p=0.90, u0_p=0.0151, rdsw_p=1426.0, cgdo_p=0.077e-15,
+        corners={
+            'tt': dict(name='tt_025C_5v00', vdd=5.00, temp=25.0,
+                       c_drain_ff=0.3907, c_pre_drain_ff=2.646, c_gate_n_ff=0.5736, c_gate_p_ff=0.4857,
+                       rn_acc=11.6898, ks_acc=0.1215, t0_acc=0.0010, rn_fall=22.2805, ks_fall=0.0000, t0_fall=0.0000,
+                       rp_pre=8.6333, ks_pre=0.0259, t0_pre=0.0000, rp_rise=15.5493, ks_rise=0.0219, t0_rise=0.0000),
+            'ss': dict(name='ss_125C_4v50', vdd=4.50, temp=125.0,
+                       c_drain_ff=0.4139, c_pre_drain_ff=2.722, c_gate_n_ff=0.5268, c_gate_p_ff=0.4496,
+                       rn_acc=19.8097, ks_acc=0.1814, t0_acc=0.0090, rn_fall=39.7923, ks_fall=0.0000, t0_fall=0.0000,
+                       rp_pre=14.6564, ks_pre=0.0002, t0_pre=0.0000, rp_rise=27.9160, ks_rise=0.0479, t0_rise=0.0000),
+            'ff': dict(name='ff_n40C_5v50', vdd=5.50, temp=-40.0,
+                       c_drain_ff=0.3726, c_pre_drain_ff=3.045, c_gate_n_ff=0.6298, c_gate_p_ff=0.5347,
+                       rn_acc=7.8304, ks_acc=0.0771, t0_acc=0.0000, rn_fall=14.2265, ks_fall=0.0081, t0_fall=0.0000,
+                       rp_pre=5.7669, ks_pre=0.0261, t0_pre=0.0000, rp_rise=9.6714, ks_rise=0.0141, t0_rise=0.0000),
+        },
     ),
 }
 
@@ -232,7 +257,7 @@ def plan_array(n_words: int, word_bits: int, rule: dict,
         m = col_mux
     else:
         best = None
-        for cand in (1, 2, 4, 8, 16, 32):
+        for cand in (1, 2, 4, 8, 16, 32, 64):
             rows = max(2, math.ceil(n_words / cand))
             if rows & 1:
                 rows += 1
@@ -359,20 +384,28 @@ def generate(
     # Snap to 10 nm
     y_nwell_0 = ((y_nwell_0 + 9) // 10) * 10
 
-    # PMOS precharge geometry inside NWELL:
-    #   PCOMP bottom = y_nwell_0 + nwell_enc_p
-    #   PMOS drain contact (to BL[c]) at y_pmos_d = y_pcomp_0 + CO_OV_C + CO_SZ//2
-    #   PMOS gate (PRE_B) at y_pre = y_pmos_d + pmos_half
-    #   PMOS source contact (to VDD) at y_pmos_s = y_pre + pmos_half
+    # 4-finger stacked PMOS precharge geometry inside NWELL (N_PRE = 4 parallel fingers):
+    #   Slots s = 0..N_PRE: even slots (0, 2, 4) = BL[c] drains -> M1/Via1 -> M2 BL[c]
+    #                       odd  slots (1, 3)    = VDD sources -> M1 VDD rail -> N-well tap
+    #   Gates f = 0..N_PRE-1: Poly2 + M3 PRE_B straps tied together at left pin bar
     pl_comp_sp = 300 if rule['dualgate'] else 100  # PL.5a_MV=300 nm, PL.5a_LV=100 nm
     pmos_half = max(lp // 2 + CO_OV_C + pl_comp_sp + CO_SZ // 2, 460)
     pmos_half = ((pmos_half + 9) // 10) * 10
+    pmos_pitch = 2 * pmos_half
     y_pcomp_0 = y_nwell_0 + rule['nwell_enc_p']
-    y_pmos_d  = y_pcomp_0 + CO_OV_C + CO_SZ // 2
-    y_pre     = y_pmos_d + pmos_half
-    y_pmos_s  = y_pre + pmos_half
-    y_pcomp_1 = y_pmos_s + CO_SZ // 2 + CO_OV_C
+    y_pslot0 = y_pcomp_0 + CO_OV_C + CO_SZ // 2
+
+    def y_pslot(s: int) -> int:
+        return y_pslot0 + s * pmos_pitch
+
+    def y_pgate(f: int) -> int:
+        return y_pslot0 + f * pmos_pitch + pmos_half
+
+    y_pmos_d = y_pslot(N_PRE)
+    y_pcomp_1 = y_pmos_d + CO_SZ // 2 + CO_OV_C
     y_nwell_1 = y_pcomp_1 + rule['nwell_enc_p']
+    y_pre_lo = y_pgate(0) - M3_W // 2
+    y_pre_hi = y_pgate(N_PRE - 1) + M3_W // 2
 
     y_vdd_rail_0 = y_nwell_1 + 300
     y_vdd_rail_0 = ((y_vdd_rail_0 + 9) // 10) * 10
@@ -415,10 +448,13 @@ def generate(
         gds.box(L_METAL3, 0, yw - M3_W // 2, stitch_x[-1] + 240, yw + M3_W // 2)
         gds.label(L_M3_LBL, 500, yw, f'WL[{r}]')
 
-    # Horizontal PRE_B Poly2 gate + Metal3 strap + pin
-    gds.box(L_POLY2, poly_x0, y_pre - lp // 2, poly_x1, y_pre + lp // 2)
-    gds.box(L_METAL3, 0, y_pre - M3_W // 2, stitch_x[-1] + 240, y_pre + M3_W // 2)
-    gds.label(L_M3_LBL, 500, y_pre, 'PRE_B')
+    # Horizontal PRE_B Poly2 gates + Metal3 straps (N_PRE parallel fingers joined by left M3 pin bar)
+    for f in range(N_PRE):
+        ypg = y_pgate(f)
+        gds.box(L_POLY2, poly_x0, ypg - lp // 2, poly_x1, ypg + lp // 2)
+        gds.box(L_METAL3, 0, ypg - M3_W // 2, stitch_x[-1] + 240, ypg + M3_W // 2)
+    gds.box(L_METAL3, 0, y_pre_lo, 1000, y_pre_hi)
+    gds.label(L_M3_LBL, 500, (y_pre_lo + y_pre_hi) // 2, 'PRE_B')
 
     # Wordline + PRE_B stitch columns (Poly2 -> Contact -> M1 -> Via1 -> M2 -> Via2 -> M3)
     for sx in stitch_x:
@@ -430,13 +466,14 @@ def generate(
             gds.cbox(L_VIA1, sx, yw, V1_SZ, V1_SZ)
             gds.cbox(L_METAL2, sx, yw, M2_PADW, M2_PADH)
             gds.cbox(L_VIA2, sx, yw, V2_SZ, V2_SZ)
-        # PRE_B stitch
-        gds.cbox(L_POLY2, sx, y_pre, 360, max(lp, 360))
-        gds.cbox(L_CONTACT, sx, y_pre, CO_SZ, CO_SZ)
-        gds.cbox(L_METAL1, sx, y_pre, M1_PADW, M1_PADH)
-        gds.cbox(L_VIA1, sx, y_pre, V1_SZ, V1_SZ)
-        gds.cbox(L_METAL2, sx, y_pre, M2_PADW, M2_PADH)
-        gds.cbox(L_VIA2, sx, y_pre, V2_SZ, V2_SZ)
+        for f in range(N_PRE):
+            ypg = y_pgate(f)
+            gds.cbox(L_POLY2, sx, ypg, 360, max(lp, 360))
+            gds.cbox(L_CONTACT, sx, ypg, CO_SZ, CO_SZ)
+            gds.cbox(L_METAL1, sx, ypg, M1_PADW, M1_PADH)
+            gds.cbox(L_VIA1, sx, ypg, V1_SZ, V1_SZ)
+            gds.cbox(L_METAL2, sx, ypg, M2_PADW, M2_PADH)
+            gds.cbox(L_VIA2, sx, ypg, V2_SZ, V2_SZ)
 
     # Substrate tap columns (PCOMP + PPLUS + M2 vertical VSS trunk) & N-well tap columns (NCOMP + NPLUS + VDD trunk)
     pcomp_tap_w = 640   # 0.64 x 0.36 = 0.2304 um^2 > 0.2025 (DF.9)
@@ -444,6 +481,9 @@ def generate(
     vss_m2_w = 380      # >= 0.34 um (avoids V1.4b/V2.3c EOL)
     pplus_y0 = y_slot(1) - pcomp_tap_h // 2 - 200
     pplus_y1 = y_slot(rows - 1 if (rows - 1) & 1 else rows) + pcomp_tap_h // 2 + 200
+    ntap_slots = list(range(1, N_PRE, 2))
+    ntap_y0 = y_pslot(ntap_slots[0]) - pcomp_tap_h // 2 - 180
+    ntap_y1 = y_pslot(ntap_slots[-1]) + pcomp_tap_h // 2 + 180
 
     for ti, tx in enumerate(tap_x):
         # Continuous vertical M2 VSS trunk from bottom VSS Metal3 rail to top odd VSS slot
@@ -461,14 +501,15 @@ def generate(
             gds.cbox(L_METAL1, tx, ys, M1_PADW, M1_PADH)
             gds.cbox(L_VIA1, tx, ys, V1_SZ, V1_SZ)
 
-        # N-well tap at y_pmos_s inside NWELL (connects N-well & VDD M1 rail to top Metal3 VDD rail)
-        gds.cbox(L_COMP, tx, y_pmos_s, pcomp_tap_w, pcomp_tap_h)
-        gds.box(L_NPLUS, tx - pcomp_tap_w // 2 - 180, y_pmos_s - pcomp_tap_h // 2 - 180,
-                tx + pcomp_tap_w // 2 + 180, y_pmos_s + pcomp_tap_h // 2 + 180)
-        gds.cbox(L_CONTACT, tx, y_pmos_s, CO_SZ, CO_SZ)
-        gds.cbox(L_METAL1, tx, y_pmos_s, M1_PADW, M1_PADH)
-        gds.cbox(L_VIA1, tx, y_pmos_s, V1_SZ, V1_SZ)
-        gds.box(L_METAL2, tx - vss_m2_w // 2, y_pmos_s - 220, tx + vss_m2_w // 2, y_vdd_rail_1 - 100)
+        # N-well taps at odd PMOS source slots inside NWELL (connects N-well & VDD M1 rails to top M3 VDD rail)
+        gds.box(L_NPLUS, tx - pcomp_tap_w // 2 - 180, ntap_y0, tx + pcomp_tap_w // 2 + 180, ntap_y1)
+        for s in ntap_slots:
+            ys = y_pslot(s)
+            gds.cbox(L_COMP, tx, ys, pcomp_tap_w, pcomp_tap_h)
+            gds.cbox(L_CONTACT, tx, ys, CO_SZ, CO_SZ)
+            gds.cbox(L_METAL1, tx, ys, M1_PADW, M1_PADH)
+            gds.cbox(L_VIA1, tx, ys, V1_SZ, V1_SZ)
+        gds.box(L_METAL2, tx - vss_m2_w // 2, y_pslot(ntap_slots[0]) - 220, tx + vss_m2_w // 2, y_vdd_rail_1 - 100)
         gds.cbox(L_VIA2, tx, y_vdd_rail_0 + 300, V2_SZ, V2_SZ)
         gds.cbox(L_VIA2, tx, y_vdd_rail_0 + 900, V2_SZ, V2_SZ)
 
@@ -488,8 +529,10 @@ def generate(
         for s in range(1, rows + 1, 2):
             ys = y_slot(s)
             gds.box(L_METAL1, vss_x0, ys - M1_VSS // 2, vss_x1, ys + M1_VSS // 2)
-        # Horizontal M1 VDD rail at y_pmos_s (from Tap_b to last column of Block_b)
-        gds.box(L_METAL1, vss_x0, y_pmos_s - M1_VSS // 2, vss_x1, y_pmos_s + M1_VSS // 2)
+        # Horizontal M1 VDD rails at odd PMOS source slots (from Tap_b to last column of Block_b)
+        for s in ntap_slots:
+            ys = y_pslot(s)
+            gds.box(L_METAL1, vss_x0, ys - M1_VSS // 2, vss_x1, ys + M1_VSS // 2)
 
     # Bitline columns (vertical M2 BL[c], NMOS bitcells for bit==0, PMOS precharge transistor)
     n_zero_bits = 0
@@ -511,15 +554,18 @@ def generate(
         gds.box(L_METAL2, cx - M2_W // 2, 0, cx + M2_W // 2, y_pmos_d + 200)
         gds.label(L_M2_LBL, cx, 500, f'BL[{c}]')
 
-        # PMOS precharge transistor at top of bitline
+        # 4-finger stacked PMOS precharge transistor at top of bitline (N_PRE parallel fingers)
         gds.box(L_COMP, cx - wp // 2, y_pcomp_0, cx + wp // 2, y_pcomp_1)
-        gds.cbox(L_CONTACT, cx, y_pmos_s, CO_SZ, CO_SZ)
-        gds.cbox(L_CONTACT, cx, y_pmos_d, CO_SZ, CO_SZ)
-        gds.cbox(L_METAL1, cx, y_pmos_d, M1_PADW, M1_PADH)
-        gds.cbox(L_VIA1, cx, y_pmos_d, V1_SZ, V1_SZ)
-        spice_lines.append(
-            f'MP_{c} BL[{c}] PRE_B VDD VDD {rule["pmos"]} w={w_p_um} l={l_p_um}'
-        )
+        for s in range(N_PRE + 1):
+            ys = y_pslot(s)
+            gds.cbox(L_CONTACT, cx, ys, CO_SZ, CO_SZ)
+            if (s & 1) == 0:  # Even slot = BL[c] drain -> M1 pad + Via1 to vertical M2 BL[c]
+                gds.cbox(L_METAL1, cx, ys, M1_PADW, M1_PADH)
+                gds.cbox(L_VIA1, cx, ys, V1_SZ, V1_SZ)
+        for f in range(N_PRE):
+            spice_lines.append(
+                f'MP_{c}_{f} BL[{c}] PRE_B VDD VDD {rule["pmos"]} w={w_p_um} l={l_p_um}'
+            )
 
         # Contiguous runs of bit==0 rows -> merged NCOMP strips + shared source/drain contacts
         r = 0
@@ -558,64 +604,78 @@ def generate(
     spice_path.write_text('\n'.join(spice_lines) + '\n')
 
     # -----------------------------------------------------------------------
-    # Analytic PDK-parameterized RC timing & energy model (Elmore delay)
+    # BSIM3-calibrated timing & energy model (fitted to ngspice gf180mcuD runs)
     # -----------------------------------------------------------------------
     vdd = rule['vdd']
-    cox_n = EPS_OX / rule['toxe_n']      # F/m^2
-    cox_p = EPS_OX / rule['toxe_p']
-    w_m = wn * 1e-9
-    l_m = ln * 1e-9
-    w_pm = wp * 1e-9
-    l_pm = lp * 1e-9
-
-    # Effective saturated pulldown/pullup on-resistance (calibrated BSIM3 velocity-sat approx)
-    idsat_n = 0.5 * rule['u0_n'] * cox_n * (w_m / l_m) * (vdd - rule['vth_n']) ** 2
-    # Velocity saturation derating: E_c * L
-    v_ov_n = vdd - rule['vth_n']
-    idsat_n = idsat_n / (1.0 + v_ov_n / (2.0 * 1.5))  # short-channel mobility/vsat roll-off
-    r_on_n = 0.75 * vdd / max(idsat_n, 1e-9) + rule['rdsw_n'] / (wn * 1e-3)
-
-    idsat_p = 0.5 * rule['u0_p'] * cox_p * (w_pm / l_pm) * (vdd - rule['vth_p']) ** 2
-    v_ov_p = vdd - rule['vth_p']
-    idsat_p = idsat_p / (1.0 + v_ov_p / (2.0 * 2.0))
-    r_on_p = 0.75 * vdd / max(idsat_p, 1e-9) + rule['rdsw_p'] / (wp * 1e-3)
-
-    # Wordline RC (Metal3 strap across total_w + local Poly2 stub across tap_every/2 cols)
     wl_len_um = total_w * 1e-3
     r_wl_m3 = R_METAL_SQ * (wl_len_um / (M3_W * 1e-3))
-    c_wl_m3 = wl_len_um * (C_METAL_A * (M3_W * 1e-3) + 2.0 * C_METAL_F)
-    c_gate_n = cox_n * (w_m * l_m) + 2.0 * rule['cgdo_n'] * (wn * 1e-3)
-    # Worst-case row has up to 100% NMOS; typical has ~50% (use max row zeros for timing!)
-    max_row_zeros = max(sum(1 for c in range(cols) if grid[r][c] == 0) for r in range(rows))
-    avg_row_zeros = n_zero_bits / rows
-    c_wl_total = c_wl_m3 + max_row_zeros * c_gate_n
-    # Distributed RC delay along M3 + local stitched Poly2 segment
+    c_wl_m3_ff = wl_len_um * (C_METAL_A * (M3_W * 1e-3) + 2.0 * C_METAL_F) * 1e15
     poly_seg_um = 0.5 * tap_every * (xp * 1e-3)
     r_poly_seg = R_POLY_SQ * (poly_seg_um / (ln * 1e-3)) + 3.0 * R_VIA
-    c_poly_seg = (tap_every / 2.0) * c_gate_n
-    t_wl_s = 0.69 * (0.5 * r_wl_m3 * c_wl_total + 0.5 * r_poly_seg * c_poly_seg)
-
-    # Bitline RC (vertical M2 across array height + drain junction cap of connected bits)
     bl_len_um = y_pmos_d * 1e-3
-    r_bl_m2 = R_METAL_SQ * (bl_len_um / (M2_W * 1e-3))
-    c_bl_m2 = bl_len_um * (C_METAL_A * (M2_W * 1e-3) + 2.0 * C_METAL_F)
+    c_bl_m2_ff = bl_len_um * (C_METAL_A * (M2_W * 1e-3) + 2.0 * C_METAL_F) * 1e15
+
+    max_row_zeros = max(sum(1 for c in range(cols) if grid[r][c] == 0) for r in range(rows))
+    avg_row_zeros = n_zero_bits / rows
     max_col_zeros = max(sum(1 for r in range(rows) if grid[r][c] == 0) for c in range(cols))
     avg_col_zeros = n_zero_bits / cols
-    # Drain diffusion area per active drain contact (shared between 2 rows -> ~0.5x per zero bit)
-    c_drain_j = C_DIFF_J * (wn * 1e-3) * (0.5 * yp * 1e-3) + rule['cgdo_n'] * (wn * 1e-3)
-    c_bl_worst = c_bl_m2 + 0.6 * max_col_zeros * c_drain_j + 2.0e-15
-    c_bl_avg   = c_bl_m2 + 0.6 * avg_col_zeros * c_drain_j + 2.0e-15
-    t_bl_eval_s = 0.69 * (r_on_n + 0.5 * r_bl_m2) * c_bl_worst
-    t_bl_pre_s  = 0.69 * (r_on_p + 0.5 * r_bl_m2) * c_bl_worst
-    t_access_ns = (t_wl_s + t_bl_eval_s) * 1e9
-    t_pre_ns    = t_bl_pre_s * 1e9
-    f_max_mhz   = 1000.0 / max(t_access_ns + t_pre_ns + 1.0, 1.0)
 
-    # Dynamic read energy: 1 WL switches + avg_row_zeros bitlines discharge & precharge per row read
-    # Divided by cols (or word_bits if only 1 word is read per row activation!)
-    e_row_j = (c_wl_m3 + avg_row_zeros * c_gate_n) * (vdd ** 2) + avg_row_zeros * c_bl_avg * (vdd ** 2)
-    e_per_array_bit_fj = (e_row_j / cols) * 1e15
-    e_per_word_bit_fj  = (e_row_j / word_bits) * 1e15
+    def eval_corner(ck: str) -> dict:
+        p = rule['corners'][ck]
+        c_wl_worst_ff = c_wl_m3_ff + max_row_zeros * p['c_gate_n_ff']
+        c_wl_avg_ff = c_wl_m3_ff + avg_row_zeros * p['c_gate_n_ff']
+        c_pre_ff = N_PRE * c_wl_m3_ff + N_PRE * cols * p['c_gate_p_ff']
+        c_bl_worst_ff = c_bl_m2_ff + max_col_zeros * p['c_drain_ff'] + p['c_pre_drain_ff']
+        c_bl_avg_ff = c_bl_m2_ff + avg_col_zeros * p['c_drain_ff'] + p['c_pre_drain_ff']
+        t_wl_ns = 0.69 * (0.5 * r_wl_m3 * c_wl_worst_ff * 1e-6)
+        t_pre_rc_ns = 0.69 * ((0.5 * r_wl_m3 + r_poly_seg) / N_PRE) * c_pre_ff * 1e-6
+
+        def delay_lut(r_kohm: float, k_slew: float, t0: float, t_rc: float) -> list[list[float]]:
+            rows_lut = []
+            for slew in (0.05, 0.50):
+                vals = []
+                for cl_ff in (5.0, 50.0):
+                    ct = c_bl_worst_ff + cl_ff
+                    vals.append(max(0.05, r_kohm * ct * 1e-3 + k_slew * slew + t0 + t_rc))
+                rows_lut.append(vals)
+            return rows_lut
+
+        acc_lut = delay_lut(p['rn_acc'], p['ks_acc'], p['t0_acc'], t_wl_ns)
+        fall_lut = delay_lut(p['rn_fall'], p['ks_fall'], p['t0_fall'], 0.0)
+        pre_lut = delay_lut(p['rp_pre'], p['ks_pre'], p['t0_pre'], t_pre_rc_ns)
+        rise_lut = delay_lut(p['rp_rise'], p['ks_rise'], p['t0_rise'], 0.0)
+
+        # Reference operating point: 0.25 ns input slew, 15 fF BL output load
+        c_ref = c_bl_worst_ff + 15.0
+        t_acc_ns = max(0.05, p['rn_acc'] * c_ref * 1e-3 + p['ks_acc'] * 0.25 + p['t0_acc'] + t_wl_ns)
+        t_fall_ns = max(0.05, p['rn_fall'] * c_ref * 1e-3 + p['ks_fall'] * 0.25 + p['t0_fall'])
+        t_pre50_ns = max(0.05, p['rp_pre'] * c_ref * 1e-3 + p['ks_pre'] * 0.25 + p['t0_pre'] + t_pre_rc_ns)
+        t_rise_ns = max(0.05, p['rp_rise'] * c_ref * 1e-3 + p['ks_rise'] * 0.25 + p['t0_rise'])
+        t_pre90_ns = t_pre50_ns + 0.65 * t_rise_ns
+        # Two-phase 50% duty-cycle Fmax: each half-cycle must cover evaluate+mux or full precharge
+        half_cycle_ns = max(t_acc_ns + 1.5, t_pre90_ns + 0.5)
+        fmax_mhz = 1000.0 / max(2.0 * half_cycle_ns, 1.0)
+        # Dynamic energy per row read (fJ): switching 0-bitlines + 1 WL + PRE_B
+        v2 = p['vdd'] ** 2
+        e_bl_fj = (c_bl_avg_ff + 15.0) * v2
+        e_wl_fj = c_wl_avg_ff * v2
+        e_pre_fj = c_pre_ff * v2
+        e_row_fj = avg_row_zeros * e_bl_fj + e_wl_fj + e_pre_fj
+        return dict(
+            corner=p['name'], vdd=p['vdd'], temp=p['temp'],
+            c_wl_ff=c_wl_worst_ff, c_pre_ff=c_pre_ff, c_bl_ff=c_bl_worst_ff,
+            t_wl_ns=t_wl_ns, t_access_ns=t_acc_ns, t_fall_ns=t_fall_ns,
+            t_precharge_ns=t_pre50_ns, t_pre90_ns=t_pre90_ns, t_rise_ns=t_rise_ns,
+            est_fmax_mhz=fmax_mhz,
+            e_bl_fj=e_bl_fj, e_row_fj=e_row_fj,
+            energy_per_array_bit_fj=e_row_fj / cols,
+            energy_per_word_bit_fj=e_row_fj / word_bits,
+            acc_lut=acc_lut, fall_lut=fall_lut, pre_lut=pre_lut, rise_lut=rise_lut,
+        )
+
+    corners_eval = {ck: eval_corner(ck) for ck in ('tt', 'ss', 'ff')}
+    tt = corners_eval['tt']
+    ss = corners_eval['ss']
 
     # -----------------------------------------------------------------------
     # Write LEF 5.7 abstract view
@@ -655,14 +715,14 @@ def generate(
         '    END',
         '  END VSS',
     ]
-    # PRE_B pin
+    # PRE_B pin (vertical M3 bar joining all N_PRE precharge straps on left edge)
     lef += [
         '  PIN PRE_B',
         '    DIRECTION INPUT ;',
         '    USE SIGNAL ;',
         '    PORT',
         '      LAYER Metal3 ;',
-        f'        RECT 0.000 {um(y_pre - M3_W // 2)} 1.000 {um(y_pre + M3_W // 2)} ;',
+        f'        RECT 0.000 {um(y_pre_lo)} 1.000 {um(y_pre_hi)} ;',
         '    END',
         '  END PRE_B',
     ]
@@ -709,91 +769,112 @@ def generate(
     lef_path.write_text('\n'.join(lef) + '\n')
 
     # -----------------------------------------------------------------------
-    # Write Liberty (.lib) timing & power view
+    # Write multi-corner BSIM3-calibrated Liberty (.lib) timing & power views
     # -----------------------------------------------------------------------
-    c_wl_pf = c_wl_total * 1e12
-    c_pre_pf = (c_wl_m3 + cols * (cox_p * w_pm * l_pm + 2.0 * rule['cgdo_p'] * (wp * 1e-3))) * 1e12
     area_um2 = (total_w * 1e-3) * (total_h * 1e-3)
-    lib_name = f'{array_name}__{rule["corner"]}'
-    d_fall = f'{t_access_ns:.3f}'
-    d_rise = f'{t_pre_ns:.3f}'
-    slew_f = f'{max(t_bl_eval_s * 1e9 * 0.8, 0.05):.3f}'
-    slew_r = f'{max(t_bl_pre_s * 1e9 * 0.8, 0.05):.3f}'
-    lib = [
-        '/*',
-        f' * {array_name} Liberty view ({rule["corner"]}, Vdd={vdd:.2f}V)',
-        ' * Generated by Permacast boards/gf180_rom.py',
-        ' * Timing & energy: analytic distributed Elmore RC from official gf180mcuD',
-        ' * sm141064.spice BSIM3 parameters and gf180mcu_fd_sc_mcu7t5v0__nom.tlef.',
-        ' */',
-        f'library({lib_name}) {{',
-        '  delay_model : table_lookup;',
-        '  voltage_unit : "1V";',
-        '  time_unit : "1ns";',
-        '  current_unit : "1mA";',
-        '  leakage_power_unit : "1nW";',
-        '  capacitive_load_unit (1, pf);',
-        '  pulling_resistance_unit : "1kohm";',
-        '  nom_process : 1.0;',
-        '  nom_temperature : 25.0;',
-        f'  nom_voltage : {vdd:.2f};',
-        '  slew_derate_from_library : 1.0;',
-        '  slew_lower_threshold_pct_fall : 10.0;',
-        '  slew_upper_threshold_pct_fall : 90.0;',
-        '  slew_lower_threshold_pct_rise : 10.0;',
-        '  slew_upper_threshold_pct_rise : 90.0;',
-        '  input_threshold_pct_fall : 50.0;',
-        '  input_threshold_pct_rise : 50.0;',
-        '  output_threshold_pct_fall : 50.0;',
-        '  output_threshold_pct_rise : 50.0;',
-        '  lu_table_template(rom_delay_2x2) {',
-        '    variable_1 : input_net_transition;',
-        '    variable_2 : total_output_net_capacitance;',
-        '    index_1 ("0.05, 0.50");',
-        '    index_2 ("0.005, 0.050");',
-        '  }',
-        f'  type (WL_bus) {{ base_type : array; data_type : bit; bit_width : {rows}; bit_from : {rows - 1}; bit_to : 0; }}',
-        f'  type (BL_bus) {{ base_type : array; data_type : bit; bit_width : {cols}; bit_from : {cols - 1}; bit_to : 0; }}',
-        f'  cell ({array_name}) {{',
-        f'    area : {area_um2:.2f};',
-        '    dont_touch : true;',
-        '    dont_use : true;',
-        '    pg_pin (VDD) { pg_type : primary_power; voltage_name : VDD; }',
-        '    pg_pin (VSS) { pg_type : primary_ground; voltage_name : VSS; }',
-        '    pin (PRE_B) {',
-        '      direction : input;',
-        f'      capacitance : {c_pre_pf:.4f};',
-        '    }',
-        '    bus (WL) {',
-        '      bus_type : WL_bus;',
-        '      direction : input;',
-        f'      capacitance : {c_wl_pf:.4f};',
-        '    }',
-        '    bus (BL) {',
-        '      bus_type : BL_bus;',
-        '      direction : output;',
-        '      max_capacitance : 0.100;',
-        '      timing () {',
-        '        related_pin : "PRE_B";',
-        '        timing_sense : negative_unate;',
-        f'        cell_rise(rom_delay_2x2) {{ values("{d_rise}, {d_rise}", "{d_rise}, {d_rise}"); }}',
-        f'        rise_transition(rom_delay_2x2) {{ values("{slew_r}, {slew_r}", "{slew_r}, {slew_r}"); }}',
-        '      }',
-        '      timing () {',
-        '        related_pin : "WL[0]";',
-        '        timing_sense : negative_unate;',
-        f'        cell_fall(rom_delay_2x2) {{ values("{d_fall}, {d_fall}", "{d_fall}, {d_fall}"); }}',
-        f'        fall_transition(rom_delay_2x2) {{ values("{slew_f}, {slew_f}", "{slew_f}, {slew_f}"); }}',
-        '      }',
-        '    }',
-        '  }',
-        '}',
-    ]
-    lib_path = out_dir / f'{lib_name}.lib'
-    lib_path.write_text('\n'.join(lib) + '\n')
+    wl_rel_pins = ' '.join(f'WL[{r}]' for r in range(rows))
+
+    def fmt_lut(lut: list[list[float]]) -> str:
+        return ', '.join(f'"{row[0]:.3f}, {row[1]:.3f}"' for row in lut)
+
+    lib_paths: dict[str, str] = {}
+    for ck in ('tt', 'ss', 'ff'):
+        ce = corners_eval[ck]
+        lib_name = f'{array_name}__{ce["corner"]}'
+        c_wl_pf = ce['c_wl_ff'] * 1e-3
+        c_pre_pf = ce['c_pre_ff'] * 1e-3
+        # Per-bit internal switching energy (pJ = 1e-3 * fJ; Liberty default power_unit = 1pJ when 1V*1mA*1ns)
+        e_bl_pj = ce['e_bl_fj'] * 1e-3
+        lib = [
+            '/*',
+            f' * {array_name} Liberty view ({ce["corner"]}, Vdd={ce["vdd"]:.2f}V, T={ce["temp"]:.1f}C)',
+            ' * Generated by Permacast boards/gf180_rom.py',
+            ' * Timing & energy: BSIM3-calibrated to ngspice transient simulations on official',
+            ' * gf180mcuD sm141064.ngspice + gf180mcu_fd_sc_mcu7t5v0__nom.tlef (N_PRE=4).',
+            ' */',
+            f'library({lib_name}) {{',
+            '  delay_model : table_lookup;',
+            '  voltage_unit : "1V";',
+            '  time_unit : "1ns";',
+            '  current_unit : "1mA";',
+            '  leakage_power_unit : "1nW";',
+            '  capacitive_load_unit (1, pf);',
+            '  pulling_resistance_unit : "1kohm";',
+            '  nom_process : 1.0;',
+            f'  nom_temperature : {ce["temp"]:.1f};',
+            f'  nom_voltage : {ce["vdd"]:.2f};',
+            '  slew_derate_from_library : 1.0;',
+            '  slew_lower_threshold_pct_fall : 10.0;',
+            '  slew_upper_threshold_pct_fall : 90.0;',
+            '  slew_lower_threshold_pct_rise : 10.0;',
+            '  slew_upper_threshold_pct_rise : 90.0;',
+            '  input_threshold_pct_fall : 50.0;',
+            '  input_threshold_pct_rise : 50.0;',
+            '  output_threshold_pct_fall : 50.0;',
+            '  output_threshold_pct_rise : 50.0;',
+            '  lu_table_template(rom_delay_2x2) {',
+            '    variable_1 : input_net_transition;',
+            '    variable_2 : total_output_net_capacitance;',
+            '    index_1 ("0.05, 0.50");',
+            '    index_2 ("0.005, 0.050");',
+            '  }',
+            '  power_lut_template(rom_power_1x1) {',
+            '    variable_1 : input_transition_time;',
+            '    index_1 ("0.25");',
+            '  }',
+            f'  type (WL_bus) {{ base_type : array; data_type : bit; bit_width : {rows}; bit_from : {rows - 1}; bit_to : 0; }}',
+            f'  type (BL_bus) {{ base_type : array; data_type : bit; bit_width : {cols}; bit_from : {cols - 1}; bit_to : 0; }}',
+            f'  cell ({array_name}) {{',
+            f'    area : {area_um2:.2f};',
+            '    dont_touch : true;',
+            '    dont_use : true;',
+            '    pg_pin (VDD) { pg_type : primary_power; voltage_name : VDD; }',
+            '    pg_pin (VSS) { pg_type : primary_ground; voltage_name : VSS; }',
+            '    pin (PRE_B) {',
+            '      direction : input;',
+            f'      capacitance : {c_pre_pf:.4f};',
+            '    }',
+            '    bus (WL) {',
+            '      bus_type : WL_bus;',
+            '      direction : input;',
+            f'      capacitance : {c_wl_pf:.4f};',
+            '    }',
+            '    bus (BL) {',
+            '      bus_type : BL_bus;',
+            '      direction : output;',
+            '      max_capacitance : 0.100;',
+            '      timing () {',
+            '        related_pin : "PRE_B";',
+            '        timing_sense : negative_unate;',
+            f'        cell_rise(rom_delay_2x2) {{ values({fmt_lut(ce["pre_lut"])}); }}',
+            f'        rise_transition(rom_delay_2x2) {{ values({fmt_lut(ce["rise_lut"])}); }}',
+            '      }',
+            '      timing () {',
+            f'        related_pin : "{wl_rel_pins}";',
+            '        timing_sense : negative_unate;',
+            f'        cell_fall(rom_delay_2x2) {{ values({fmt_lut(ce["acc_lut"])}); }}',
+            f'        fall_transition(rom_delay_2x2) {{ values({fmt_lut(ce["fall_lut"])}); }}',
+            '      }',
+            '      internal_power () {',
+            '        related_pin : "PRE_B";',
+            f'        rise_power(rom_power_1x1) {{ values("{e_bl_pj:.4f}"); }}',
+            '        fall_power(rom_power_1x1) { values("0.0000"); }',
+            '      }',
+            '    }',
+            '  }',
+            '}',
+        ]
+        lp_out = out_dir / f'{lib_name}.lib'
+        lp_out.write_text('\n'.join(lib) + '\n')
+        lib_paths[ck] = str(lp_out)
+    lib_path = Path(lib_paths['tt'])
 
     # -----------------------------------------------------------------------
-    # Write Verilog: synchronous Permacast wrapper + behavioral array sim model
+    # Write Verilog: 2-stage clocked precharge-evaluate Permacast ROM wrapper
+    #   Stage 1 (posedge clk): register cen_q, row_q, col_q
+    #   High phase (clk == 1): PRE_B=0, WL=0 (precharge all BLs while decoder settles)
+    #   Low  phase (clk == 0): PRE_B=1, WL[row_q]=!cen_q (glitch-free evaluate)
+    #   Stage 2 (posedge clk): capture q <= mux(BL, col_q)  [total latency RD = 2]
     # -----------------------------------------------------------------------
     addr_w = max(1, (len(words) - 1).bit_length())
     row_w = max(1, (rows - 1).bit_length())
@@ -808,9 +889,8 @@ def generate(
         row_lits.append(f"    mem[{r}] = {cols}'h{v:0{row_hex_digits}x};")
 
     v_lines = [
-        f'// GF180MCU {voltage} 1T NOR Mask-ROM macro ({len(words)} x {word_bits}b, {rows}x{cols} array, mux {col_mux})',
+        f'// GF180MCU {voltage} 1T NOR Mask-ROM macro ({len(words)} x {word_bits}b, {rows}x{cols} array, mux {col_mux}, RD=2)',
         '// Generated by Permacast boards/gf180_rom.py',
-        '`timescale 1ns/1ps',
         '',
         '(* blackbox *)',
         f'module {array_name} (',
@@ -820,19 +900,24 @@ def generate(
         ');',
         '`ifndef SYNTHESIS',
         f'  reg [{cols - 1}:0] mem [0:{rows - 1}];',
-        f'  reg [{cols - 1}:0] bl_r;',
+        f'  reg [{cols - 1}:0] bl_r, bl_next;',
         '  integer _i;',
         '  initial begin',
         *row_lits,
         f"    bl_r = {{{cols}{{1'b1}}}};",
         '  end',
-        '  always @(*) begin',
+        '  // Dynamic NOR bitline physics (zero-delay race-free across RTL & GL sim):',
+        '  //   negedge PRE_B (posedge clk): NBA restores BL=1s after output FF captures BL',
+        '  //   posedge _eval (negedge clk): selected WL[r] discharges 0-bits to 0',
+        '  wire _eval = PRE_B && (|WL);',
+        '  always @(posedge _eval or negedge PRE_B) begin',
         '    if (!PRE_B) begin',
-        f"      bl_r = {{{cols}{{1'b1}}}};",
+        f"      bl_r <= {{{cols}{{1'b1}}}};",
         '    end else begin',
-        f"      bl_r = {{{cols}{{1'b1}}}};",
+        f"      bl_next = {{{cols}{{1'b1}}}};",
         f'      for (_i = 0; _i < {rows}; _i = _i + 1)',
-        '        if (WL[_i]) bl_r = bl_r & mem[_i];',
+        '        if (WL[_i]) bl_next = bl_next & mem[_i];',
+        '      bl_r <= bl_next;',
         '    end',
         '  end',
         '  assign BL = bl_r;',
@@ -845,28 +930,38 @@ def generate(
         f'  input  wire [{addr_w - 1}:0] addr,',
         f'  output reg  [{word_bits - 1}:0] q',
         ');',
-        f'  wire [{row_w - 1}:0] row_addr = addr[{addr_w - 1}:{mux_w}];',
-        *([] if mux_w == 0 else [f'  wire [{mux_w - 1}:0] col_sel = addr[{mux_w - 1}:0];']),
+        '  reg cen_q;',
+        f'  reg [{row_w - 1}:0] row_q;',
+        *([] if mux_w == 0 else [f'  reg [{mux_w - 1}:0] col_q;']),
+        '  always @(posedge clk) begin',
+        '    cen_q <= cen;',
+        '    if (!cen) begin',
+        f'      row_q <= addr[{addr_w - 1}:{mux_w}];',
+        *([] if mux_w == 0 else [f'      col_q <= addr[{mux_w - 1}:0];']),
+        '    end',
+        '  end',
+        '  wire pre_b = !clk;',
+        '  wire eval_en = (!clk) && (!cen_q);',
         f'  wire [{rows - 1}:0] wl;',
         f'  wire [{cols - 1}:0] bl;',
         '  genvar r;',
         '  generate',
         f'    for (r = 0; r < {rows}; r = r + 1) begin : g_dec',
-        '      assign wl[r] = (!cen) && (row_addr == r);',
+        '      assign wl[r] = eval_en && (row_q == r);',
         '    end',
         '  endgenerate',
         f'  {array_name} u_array (',
-        '    .PRE_B(~cen),',
+        '    .PRE_B(pre_b),',
         '    .WL(wl),',
         '    .BL(bl)',
         '  );',
         '  integer b;',
         '  always @(posedge clk) begin',
-        '    if (!cen) begin',
+        '    if (!cen_q) begin',
         f'      for (b = 0; b < {word_bits}; b = b + 1)',
         *(
             ['        q[b] <= bl[b];'] if mux_w == 0
-            else [f'        q[b] <= bl[b * {col_mux} + col_sel];']
+            else [f'        q[b] <= bl[b * {col_mux} + col_q];']
         ),
         '    end',
         '  end',
@@ -893,6 +988,8 @@ def generate(
         source=str(hex_path),
         voltage=voltage,
         vdd_v=vdd,
+        n_pre_fingers=N_PRE,
+        latency_cycles=2,
         words=len(words),
         word_bits=word_bits,
         used_bits=used_bits,
@@ -912,22 +1009,34 @@ def generate(
         effective_density_mbit_mm2=round(effective_density_mbit_mm2, 3),
         area_efficiency_pct=round(100.0 * (total_bits * raw_cell_um2) / area_um2, 1),
         wafer_space_1x1_mbit_array_only=round(wafer_space_mbit, 2),
-        analytic_rc=dict(
-            t_wl_ns=round(t_wl_s * 1e9, 3),
-            t_bl_eval_ns=round(t_bl_eval_s * 1e9, 3),
-            t_access_ns=round(t_access_ns, 3),
-            t_precharge_ns=round(t_pre_ns, 3),
-            est_fmax_mhz=round(f_max_mhz, 1),
-            c_wl_ff=round(c_wl_total * 1e15, 2),
-            c_bl_ff=round(c_bl_worst * 1e15, 2),
-            energy_per_array_bit_fj=round(e_per_array_bit_fj, 2),
-            energy_per_word_bit_fj=round(e_per_word_bit_fj, 2),
+        spice_bsim3=dict(
+            tt=dict(
+                t_wl_ns=round(tt['t_wl_ns'], 3),
+                t_access_ns=round(tt['t_access_ns'], 3),
+                t_fall_ns=round(tt['t_fall_ns'], 3),
+                t_precharge_ns=round(tt['t_precharge_ns'], 3),
+                t_pre90_ns=round(tt['t_pre90_ns'], 3),
+                est_fmax_mhz=round(tt['est_fmax_mhz'], 1),
+                c_wl_ff=round(tt['c_wl_ff'], 2),
+                c_pre_ff=round(tt['c_pre_ff'], 2),
+                c_bl_ff=round(tt['c_bl_ff'], 2),
+                energy_per_array_bit_fj=round(tt['energy_per_array_bit_fj'], 1),
+                energy_per_word_bit_fj=round(tt['energy_per_word_bit_fj'], 1),
+            ),
+            ss=dict(
+                t_access_ns=round(ss['t_access_ns'], 3),
+                t_precharge_ns=round(ss['t_precharge_ns'], 3),
+                t_pre90_ns=round(ss['t_pre90_ns'], 3),
+                est_fmax_mhz=round(ss['est_fmax_mhz'], 1),
+                energy_per_array_bit_fj=round(ss['energy_per_array_bit_fj'], 1),
+            ),
         ),
         files=dict(
             gds=str(gds_path),
             spice=str(spice_path),
             lef=str(lef_path),
             lib=str(lib_path),
+            libs=lib_paths,
             verilog=str(v_path),
         ),
     )
@@ -947,18 +1056,18 @@ def main() -> None:
     args = ap.parse_args()
     m = generate(args.hex_file, args.out, name=args.name, voltage=args.voltage,
                  width=args.width, col_mux=args.col_mux, max_words=args.max_words)
-    rc = m['analytic_rc']
-    print(f"{m['macro']} ({m['voltage']}V): {m['rows']}x{m['cols']} = {m['total_bits']:,} bits "
-          f"(mux {m['col_mux']}, {m['words']}x{m['word_bits']}b)")
+    tt = m['spice_bsim3']['tt']
+    ss = m['spice_bsim3']['ss']
+    print(f"{m['macro']} ({m['voltage']}V, N_PRE={m['n_pre_fingers']}, RD={m['latency_cycles']}): "
+          f"{m['rows']}x{m['cols']} = {m['total_bits']:,} bits (mux {m['col_mux']}, {m['words']}x{m['word_bits']}b)")
     print(f"  Bitcell : {m['bitcell_um'][0]:.2f} x {m['bitcell_um'][1]:.2f} um "
           f"= {m['bitcell_um2']:.4f} um^2 ({m['raw_density_mbit_mm2']:.3f} Mbit/mm^2 raw)")
     print(f"  Macro   : {m['macro_um'][0]:.1f} x {m['macro_um'][1]:.1f} um "
           f"= {m['macro_area_mm2']:.5f} mm^2 ({m['macro_density_mbit_mm2']:.3f} Mbit/mm^2, "
           f"{m['area_efficiency_pct']:.1f}% eff -> {m['wafer_space_1x1_mbit_array_only']:.1f} Mbit / wafer.space 1x1)")
-    print(f"  Timing* : t_acc={rc['t_access_ns']:.3f} ns (WL {rc['t_wl_ns']:.3f} + BL {rc['t_bl_eval_ns']:.3f}), "
-          f"t_pre={rc['t_precharge_ns']:.3f} ns (~{rc['est_fmax_mhz']:.0f} MHz)")
-    print(f"  Energy* : {rc['energy_per_array_bit_fj']:.1f} fJ/array-bit, "
-          f"{rc['energy_per_word_bit_fj']:.1f} fJ/word-bit  (*analytic PDK RC)")
+    print(f"  BSIM3 tt: t_acc={tt['t_access_ns']:.2f} ns, t_pre90={tt['t_pre90_ns']:.2f} ns (~{tt['est_fmax_mhz']:.0f} MHz), "
+          f"{tt['energy_per_array_bit_fj']:.0f} fJ/arr-bit ({tt['energy_per_word_bit_fj']:.0f} fJ/word-bit)")
+    print(f"  BSIM3 ss: t_acc={ss['t_access_ns']:.2f} ns, t_pre90={ss['t_pre90_ns']:.2f} ns (~{ss['est_fmax_mhz']:.0f} MHz)")
 
 
 if __name__ == '__main__':

@@ -635,23 +635,34 @@ with tempfile.TemporaryDirectory() as tmp:
         gds = Path(m['files']['gds']).read_bytes()
         assert gds[:6] == b'\x00\x06\x00\x02\x02\x58' and gds[-4:] == b'\x00\x04\x04\x00'
         sp = Path(m['files']['spice']).read_text()
-        assert sp.count('MN_') == m['zero_bits'] and sp.count('MP_') == m['cols']
+        assert sp.count('MN_') == m['zero_bits'] and sp.count('MP_') == m['cols'] * m['n_pre_fingers']
         lef = Path(m['files']['lef']).read_text()
         assert 'CLASS BLOCK ;' in lef and 'PIN PRE_B' in lef and 'PIN BL[0]' in lef
+        for ck in ('tt', 'ss', 'ff'):
+            assert Path(m['files']['libs'][ck]).exists()
         lib = Path(m['files']['lib']).read_text()
         assert f"nom_voltage : {m['vdd_v']:.2f};" in lib
     tb = tdir / 'tb_rom.v'
     tb.write_text(
         '`timescale 1ns/1ps\n'
         'module tb_rom;\n'
-        '  reg clk=0, cen=0; reg [4:0] addr=0; wire [13:0] q3, q5;\n'
+        '  reg clk=0, cen=1; reg [4:0] addr=0; wire [13:0] q3, q5;\n'
         '  reg [13:0] exp [0:31]; integer i;\n'
         '  rom_3p3 u3(.clk(clk),.cen(cen),.addr(addr),.q(q3));\n'
         '  rom_5p0 u5(.clk(clk),.cen(cen),.addr(addr),.q(q5));\n'
         f'  initial begin $readmemh("{hex_file}", exp);\n'
-        '    for (i=0; i<32; i=i+1) begin addr=i[4:0]; #1 clk=1; #1 clk=0;\n'
-        '      if (q3 !== exp[i] || q5 !== exp[i]) $fatal(1, "mismatch %0d", i);\n'
-        '    end $finish;\n'
+        '    // 2-stage (RD=2) back-to-back clocked precharge-evaluate reads:\n'
+        '    for (i=0; i<33; i=i+1) begin\n'
+        '      cen = (i >= 32);\n'
+        '      addr = i[4:0];\n'
+        '      #1 clk=1; #1 clk=0;\n'
+        '      if (i >= 1 && (q3 !== exp[i-1] || q5 !== exp[i-1]))\n'
+        '        $fatal(1, "mismatch at %0d: q3=%h q5=%h exp=%h", i-1, q3, q5, exp[i-1]);\n'
+        '    end\n'
+        '    // Verify cen=1 holds last word across idle cycles:\n'
+        '    #1 clk=1; #1 clk=0;\n'
+        '    if (q3 !== exp[31] || q5 !== exp[31]) $fatal(1, "hold mismatch");\n'
+        '    $finish;\n'
         '  end\n'
         'endmodule\n'
     )
