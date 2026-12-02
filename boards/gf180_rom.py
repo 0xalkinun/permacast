@@ -289,6 +289,92 @@ def build_bit_matrix(words: list[int], word_bits: int, rows: int, cols: int,
     return grid
 
 
+def _balanced_codes(k: int) -> list[int]:
+    """Return all 2^k codes in ascending NMOS (zero-bit) count with balanced bit positions."""
+    if k == 2:
+        return [0b11, 0b10, 0b01, 0b00]
+    if k == 3:
+        # Pair complementary 1-zero and 2-zero codes so bit positions stay balanced.
+        return [0b111, 0b110, 0b101, 0b011, 0b001, 0b010, 0b100, 0b000]
+    return sorted(range(1 << k), key=lambda c: (k - bin(c).count('1'), c))
+
+
+def _apply_col_inv(
+    grid: list[list[int]], n_words: int, rows: int, cols: int, col_mux: int
+) -> tuple[list[list[int]], list[int]]:
+    """Invert any bitline whose valid cells are >50% zeros, keeping unused tail cells at 1 (no NMOS)."""
+    out = [row[:] for row in grid]
+    col_inv = [0] * cols
+    for c in range(cols):
+        cm = c % col_mux
+        valid_rows = [r for r in range(rows) if r * col_mux + cm < n_words]
+        zeros = sum(1 for r in valid_rows if out[r][c] == 0)
+        if zeros > len(valid_rows) // 2:
+            col_inv[c] = 1
+            for r in valid_rows:
+                out[r][c] ^= 1
+    return out, col_inv
+
+
+def encode_rom(
+    words: list[int],
+    word_bits: int,
+    rows: int,
+    cols: int,
+    col_mux: int,
+    encode: str = 'auto',
+    sym_bits: int | None = None,
+) -> tuple[list[list[int]], dict]:
+    """Transistor-minimal physical encoding for 1T diffusion NOR Mask-ROMs.
+
+    Because bit==1 omits the NMOS transistor (0 drain/gate cap, 0 BL discharge),
+    combines frequency-optimal k-bit bijective weight coding with per-bitline
+    polarity inversion (guaranteeing max_col_zeros <= rows // 2).
+    """
+    if encode not in ('auto', 'none', 'col', 'sym'):
+        raise ValueError(f'unsupported encode mode {encode!r}')
+    raw_grid = build_bit_matrix(words, word_bits, rows, cols, col_mux)
+    raw_zeros = sum(1 for r in range(rows) for c in range(cols) if raw_grid[r][c] == 0)
+    if encode == 'none':
+        return raw_grid, dict(mode='none', raw_zero_bits=raw_zeros, col_inv=[0] * cols, sym_bits=None, dec_lut=None)
+
+    col_grid, col_inv = _apply_col_inv(raw_grid, len(words), rows, cols, col_mux)
+    col_zeros = sum(1 for r in range(rows) for c in range(cols) if col_grid[r][c] == 0)
+
+    k = sym_bits
+    if k is None and encode == 'sym' and word_bits % 3 == 0:
+        k = 3
+    if encode in ('auto', 'sym') and k in (2, 3, 4) and word_bits % k == 0:
+        n_sym = word_bits // k
+        mask = (1 << k) - 1
+        counts = [0] * (1 << k)
+        for w in words:
+            for i in range(n_sym):
+                counts[(w >> (i * k)) & mask] += 1
+        order = sorted(range(1 << k), key=lambda s: -counts[s])
+        codes = _balanced_codes(k)
+        enc_lut = [0] * (1 << k)
+        dec_lut = [0] * (1 << k)
+        for s, c in zip(order, codes):
+            enc_lut[s] = c
+            dec_lut[c] = s
+        sym_words = []
+        for w in words:
+            nw = 0
+            for i in range(n_sym):
+                nw |= enc_lut[(w >> (i * k)) & mask] << (i * k)
+            sym_words.append(nw)
+        sym_raw = build_bit_matrix(sym_words, word_bits, rows, cols, col_mux)
+        sym_grid, sym_ci = _apply_col_inv(sym_raw, len(words), rows, cols, col_mux)
+        sym_zeros = sum(1 for r in range(rows) for c in range(cols) if sym_grid[r][c] == 0)
+        if encode == 'sym' or (sym_zeros < col_zeros and sym_zeros <= col_zeros * 0.98):
+            mode = f'sym{k}+col' if any(sym_ci) else f'sym{k}'
+            return sym_grid, dict(mode=mode, raw_zero_bits=raw_zeros, col_inv=sym_ci, sym_bits=k, dec_lut=dec_lut)
+
+    mode = 'col' if any(col_inv) else 'none'
+    return col_grid, dict(mode=mode, raw_zero_bits=raw_zeros, col_inv=col_inv, sym_bits=None, dec_lut=None)
+
+
 # ---------------------------------------------------------------------------
 # Physical layout generator (GDSII + SPICE + LEF + Liberty + Verilog)
 # ---------------------------------------------------------------------------
@@ -300,6 +386,8 @@ def generate(
     width: int | None = None,
     col_mux: int | None = None,
     max_words: int | None = None,
+    encode: str = 'auto',
+    sym_bits: int | None = None,
 ) -> dict:
     if voltage not in RULES:
         raise ValueError(f'unsupported voltage {voltage!r}, expected 3p3 or 5p0')
@@ -307,7 +395,7 @@ def generate(
     out_dir.mkdir(parents=True, exist_ok=True)
     words, word_bits = load_hex(hex_path, width=width, max_words=max_words)
     rows, cols, col_mux = plan_array(len(words), word_bits, rule, col_mux=col_mux)
-    grid = build_bit_matrix(words, word_bits, rows, cols, col_mux)
+    grid, enc_info = encode_rom(words, word_bits, rows, cols, col_mux, encode=encode, sym_bits=sym_bits)
 
     macro = name or f'gf180_rom_{rows}x{cols}_{voltage}'
     array_name = f'{macro}_array'
@@ -959,7 +1047,7 @@ def generate(
         '  input  wire clk,',
         '  input  wire cen,',
         f'  input  wire [{addr_w - 1}:0] addr,',
-        f'  output reg  [{word_bits - 1}:0] q',
+        f'  output wire [{word_bits - 1}:0] q',
         ');',
         '  reg cen_q;',
         f'  reg [{row_w - 1}:0] row_q;',
@@ -988,6 +1076,7 @@ def generate(
         '  generate',
         f'    for (gl = 0; gl < {n_lo}; gl = gl + 1) begin : g_lo',
         f'      assign dec_lo[gl] = (row_q[{lo_w - 1}:0] == gl[{lo_w - 1}:0]);',
+        '      gf180mcu_fd_sc_mcu7t5v0__antenna u_ant (.I(dec_lo[gl]));',
         '    end',
         f'    for (gh = 0; gh < {n_hi}; gh = gh + 1) begin : g_hi',
         *(
@@ -1017,18 +1106,50 @@ def generate(
         '    .WL(wl),',
         '    .BL(bl)',
         '  );',
+    ]
+    col_inv = enc_info['col_inv']
+    if any(col_inv):
+        ci_val = sum((1 << c) for c, bit in enumerate(col_inv) if bit)
+        v_lines.append(f"  wire [{cols - 1}:0] bl_dec = bl ^ {cols}'h{ci_val:0{row_hex_digits}x};")
+    else:
+        v_lines.append(f'  wire [{cols - 1}:0] bl_dec = bl;')
+    v_lines += [
+        f'  reg [{word_bits - 1}:0] q_raw;',
         '  integer b;',
         '  always @(posedge clk) begin',
         '    if (!cen_q) begin',
         f'      for (b = 0; b < {word_bits}; b = b + 1)',
         *(
-            ['        q[b] <= bl[b];'] if mux_w == 0
-            else [f'        q[b] <= bl[b * {col_mux} + col_q];']
+            ['        q_raw[b] <= bl_dec[b];'] if mux_w == 0
+            else [f'        q_raw[b] <= bl_dec[b * {col_mux} + col_q];']
         ),
         '    end',
         '  end',
-        'endmodule',
     ]
+    if enc_info['dec_lut'] is not None:
+        sk = enc_info['sym_bits']
+        dlut = enc_info['dec_lut']
+        n_sym = word_bits // sk
+        v_lines += [
+            f'  function [{sk - 1}:0] dec_sym;',
+            f'    input [{sk - 1}:0] c;',
+            '    begin',
+            '      case (c)',
+            *[f"        {sk}'d{ci}: dec_sym = {sk}'d{sv};" for ci, sv in enumerate(dlut)],
+            f"        default: dec_sym = {sk}'d0;",
+            '      endcase',
+            '    end',
+            '  endfunction',
+            '  genvar gs;',
+            '  generate',
+            f'    for (gs = 0; gs < {n_sym}; gs = gs + 1) begin : g_sym',
+            f'      assign q[gs * {sk} +: {sk}] = dec_sym(q_raw[gs * {sk} +: {sk}]);',
+            '    end',
+            '  endgenerate',
+        ]
+    else:
+        v_lines.append('  assign q = q_raw;')
+    v_lines.append('endmodule')
     v_path = out_dir / f'{macro}.v'
     v_path.write_text('\n'.join(v_lines) + '\n')
 
@@ -1037,6 +1158,8 @@ def generate(
     # -----------------------------------------------------------------------
     total_bits = rows * cols
     used_bits = len(words) * word_bits
+    raw_zero_bits = enc_info['raw_zero_bits']
+    nmos_saved_pct = round(100.0 * (raw_zero_bits - n_zero_bits) / max(raw_zero_bits, 1), 2)
     raw_cell_um2 = (xp * 1e-3) * (yp * 1e-3)
     raw_density_mbit_mm2 = 1.0 / raw_cell_um2
     macro_area_mm2 = area_um2 * 1e-6
@@ -1052,6 +1175,9 @@ def generate(
         vdd_v=vdd,
         n_pre_fingers=N_PRE,
         latency_cycles=2,
+        encoding=enc_info['mode'],
+        sym_bits=enc_info['sym_bits'],
+        col_inv_count=sum(col_inv),
         words=len(words),
         word_bits=word_bits,
         used_bits=used_bits,
@@ -1059,7 +1185,11 @@ def generate(
         cols=cols,
         col_mux=col_mux,
         total_bits=total_bits,
+        raw_zero_bits=raw_zero_bits,
         zero_bits=n_zero_bits,
+        nmos_saved_pct=nmos_saved_pct,
+        max_col_zeros=max_col_zeros,
+        max_row_zeros=max_row_zeros,
         one_bits=total_bits - n_zero_bits,
         bitcell_um=(xp / 1000.0, yp / 1000.0),
         bitcell_um2=round(raw_cell_um2, 4),
@@ -1115,13 +1245,20 @@ def main() -> None:
     ap.add_argument('--width', type=int, help='Word width in bits (default: inferred from .hex)')
     ap.add_argument('--col-mux', type=int, help='Column mux factor (default: auto near-square)')
     ap.add_argument('--max-words', type=int, help='Truncate to first N words (for bank slicing / testing)')
+    ap.add_argument('--encode', choices=('auto', 'none', 'col', 'sym'), default='auto',
+                    help='Transistor-minimal ROM encoding (default: auto)')
+    ap.add_argument('--sym-bits', type=int, default=None,
+                    help='Element bitwidth for bijective symbol encoding (e.g. 2, 3, 4)')
     args = ap.parse_args()
     m = generate(args.hex_file, args.out, name=args.name, voltage=args.voltage,
-                 width=args.width, col_mux=args.col_mux, max_words=args.max_words)
+                 width=args.width, col_mux=args.col_mux, max_words=args.max_words,
+                 encode=args.encode, sym_bits=args.sym_bits)
     tt = m['spice_bsim3']['tt']
     ss = m['spice_bsim3']['ss']
-    print(f"{m['macro']} ({m['voltage']}V, N_PRE={m['n_pre_fingers']}, RD={m['latency_cycles']}): "
+    print(f"{m['macro']} ({m['voltage']}V, N_PRE={m['n_pre_fingers']}, RD={m['latency_cycles']}, enc={m['encoding']}): "
           f"{m['rows']}x{m['cols']} = {m['total_bits']:,} bits (mux {m['col_mux']}, {m['words']}x{m['word_bits']}b)")
+    print(f"  NMOS    : {m['zero_bits']:,} / {m['total_bits']:,} ({100*m['zero_bits']/m['total_bits']:.1f}%, "
+          f"-{m['nmos_saved_pct']:.1f}% vs raw {m['raw_zero_bits']:,}; maxCZ={m['max_col_zeros']}/{m['rows']})")
     print(f"  Bitcell : {m['bitcell_um'][0]:.2f} x {m['bitcell_um'][1]:.2f} um "
           f"= {m['bitcell_um2']:.4f} um^2 ({m['raw_density_mbit_mm2']:.3f} Mbit/mm^2 raw)")
     print(f"  Macro   : {m['macro_um'][0]:.1f} x {m['macro_um'][1]:.1f} um "

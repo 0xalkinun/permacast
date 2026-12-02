@@ -724,7 +724,20 @@ with tempfile.TemporaryDirectory() as tmp:
     mpc = tdir / 'macro_test.pc'
     mpc.write_text(macro_pc)
     gdir = tdir / 'gf180_chip'
-    gs = _gf180_assemble(mpc, gdir, matrix=4, vector=1, voltage='5p0', clock_period=33.3)
+    gs = _gf180_assemble(mpc, gdir, matrix=4, vector=1, voltage='5p0', clock_period=33.3, encode='auto')
     assert gs['rom_banks'] >= 1 and gs['sram_macros'] >= 1 and 'top_floorplan' in gs
+    assert gs['rom_nmos'] <= gs['rom_raw_nmos']
     assert (gdir / 'top_librelane_config.json').exists()
+    # End-to-end bit-exact Verilator sim of encoded GF180 1T Mask-ROM wrappers + SRAM
+    sram_v = gdir / 'sram_beh.v'
+    pm_txt = (gdir / 'rtl/permacast_macros.v').read_text()
+    sram_v.write_text(pm_txt[pm_txt.index('module permacast_sram'):])
+    rom_vs = [b['files']['verilog'] for b in gs['banks']]
+    subprocess.run(['verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                    '--top', 'tb', str(ROOT / 'tb.v'), str(gdir / 'rtl/permacast.v'),
+                    str(gdir / 'permacast_gf180_roms.v'), str(sram_v), *rom_vs,
+                    '--Mdir', str(gdir / 'obj'), '-o', 'sim'], cwd=gdir, check=True, capture_output=True)
+    (gdir / 'in').write_text('\n'.join(' '.join(map(str, r)) for r in minps) + '\n')
+    subprocess.run(['./obj/sim', '+in=in', '+out=out', '+seed=1', '+vec=16'], cwd=gdir, check=True, capture_output=True)
+    assert (gdir / 'out').read_text() == mexp
 print('ok')

@@ -65,6 +65,33 @@ def quantize_param(p, spec):
     return ste(p * spec, (p * spec).round())
 
 
+def nmos_penalty(latent, spec, q):
+    """Differentiable expected 1T NOR Mask-ROM NMOS occupancy p0 in [0, 1] for 2D weight matrices."""
+    num, den = 0.0, 0
+    for name, p in latent.items():
+        if p.ndim != 2:
+            continue
+        s = spec[name]
+        if s == 'asym3':
+            v = p * 3.5 - 0.5
+            qv = q[name]
+            exact = qv.clamp(0, 2) + (-qv).clamp(0, 1) + (-qv - 2).clamp(0, 2)
+            smooth = (torch.sigmoid((v - 0.5) * 2.0) + torch.sigmoid((v - 1.5) * 2.0)
+                      + torch.sigmoid((-v - 0.5) * 2.0) + torch.sigmoid((-v - 2.5) * 2.0)
+                      + torch.sigmoid((-v - 3.5) * 2.0))
+            num = num + ste(smooth, exact).sum()
+            den += 3 * p.numel()
+        elif s == 'asym2':
+            v = p * 1.5 - 0.5
+            qv = q[name]
+            exact = qv.clamp(0, 1) + (-qv).clamp(0, 2)
+            smooth = (torch.sigmoid((v - 0.5) * 2.0)
+                      + torch.sigmoid((-v - 0.5) * 2.0) + torch.sigmoid((-v - 1.5) * 2.0))
+            num = num + ste(smooth, exact).sum()
+            den += 2 * p.numel()
+    return num / den if den else next(iter(latent.values())).new_zeros(())
+
+
 if triton is not None:
     @triton.jit
     def _scan_fwd(Z, C, H, B, L, D, BLOCK: tl.constexpr):
@@ -378,6 +405,8 @@ def main():
     parser.add_argument('--embed', type=int, default=None, help='embedding width')
     parser.add_argument('--batch', type=int, default=BATCH)
     parser.add_argument('--rate', type=float, default=RATE)
+    parser.add_argument('--nmos-reg', type=float, default=0.0,
+                        help='1T Mask-ROM Transistor-Deletion QAT penalty weight on expected p0')
     parser.add_argument('--wandb', action='store_true', help='log training metrics to Weights & Biases (optional)')
     parser.add_argument('--wandb-project', default='permacast')
     parser.add_argument('--wandb-entity', default=None)
@@ -407,11 +436,11 @@ def main():
         consts = {name: c.long().cpu().numpy() for name, c in quantized().items()}
         return export({**consts, **more}, program + end)
 
-    def loss(data):
+    def loss(data, q=None):
         """Bits per byte on random windows of the data."""
         i = torch.randint(len(data) - TIME, (args.batch, 1)) + torch.arange(TIME + 1)
         x = data[i].to(device).long()
-        y = forward(quantized(), x[:, :-1])
+        y = forward(quantized() if q is None else q, x[:, :-1])
         return F.cross_entropy(y.flatten(0, 1) / SCALE, x[:, 1:].flatten()) / math.log(2)
 
     model = Model(text('out y\n'))  # checks the program before any training
@@ -424,9 +453,11 @@ def main():
     optimizer = torch.optim.Adam(latent.values(), args.rate)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.rate, total_steps=max(args.steps, 1))
     for step in range(args.steps):
-        bits = loss(train)
+        q = quantized()
+        bits = loss(train, q)
+        total_loss = bits + args.nmos_reg * nmos_penalty(latent, spec, q) if args.nmos_reg > 0 else bits
         optimizer.zero_grad()
-        bits.backward()
+        total_loss.backward()
         torch.nn.utils.clip_grad_norm_(latent.values(), 1.0)
         optimizer.step()
         schedule.step()
@@ -435,8 +466,10 @@ def main():
                 s = spec[name]
                 p.clamp_(0 if isinstance(s, tuple) and s[0] == 'nonneg' else -1, 1)
             if step % 500 == 0 or step == args.steps - 1:
-                held = sum(loss(valid).item() for _ in range(10)) / 10
-                print(f'step {step}: train {bits.item():.3f}, valid {held:.3f} bits per byte', flush=True)
+                qv = quantized()
+                held = sum(loss(valid, qv).item() for _ in range(10)) / 10
+                p0_s = f', p0={nmos_penalty(latent, spec, qv).item():.3f}' if args.nmos_reg > 0 else ''
+                print(f'step {step}: train {bits.item():.3f}, valid {held:.3f} bits per byte{p0_s}', flush=True)
                 if wb is not None:
                     wb.log({'train/bpb': bits.item(), 'valid/bpb': held, 'lr': schedule.get_last_lr()[0]}, step=step)
 

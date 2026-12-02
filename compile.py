@@ -899,7 +899,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
             macro_insts.append(
                 f'    permacast_rom_mat u_rom_mat (.clk(clk), .cen(!(run && mat)), .addr(k[{kb - 1}:0]), .q(mat_d));'
             )
-            rom_specs.append({'name': 'permacast_rom_mat', 'hex': mat_hex, 'depth': mat_rows, 'width': mat_w})
+            rom_specs.append({'name': 'permacast_rom_mat', 'hex': mat_hex, 'depth': mat_rows, 'width': mat_w, 'elem_bits': M})
         elif mat_split is not None:
             m_half, m_rem = mat_split
             kb0, kb1 = index(m_half), index(m_rem)
@@ -950,7 +950,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
             macro_insts.append(
                 f'    permacast_rom_{n} u_rom_{n} (.clk(clk), .cen(!run), .addr(k[{index(depth[n]) - 1}:0]), .q(d_{n}));'
             )
-            rom_specs.append({'name': f'permacast_rom_{n}', 'hex': f'{n}.hex', 'depth': depth[n], 'width': V * w})
+            rom_specs.append({'name': f'permacast_rom_{n}', 'hex': f'{n}.hex', 'depth': depth[n], 'width': V * w, 'elem_bits': w})
         else:
             memories.append(f'    reg [{V * w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
@@ -987,7 +987,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
             macro_insts.append(
                 f'    permacast_rom_c{b} u_rom_c{b} (.clk(clk), .cen(!run), .addr({addr_expr}), .q(d_c{b}));'
             )
-            rom_specs.append({'name': f'permacast_rom_c{b}', 'hex': hname, 'depth': bd, 'width': V * bw})
+            rom_specs.append({'name': f'permacast_rom_c{b}', 'hex': hname, 'depth': bd, 'width': V * bw, 'elem_bits': bw})
         else:
             hname = f'0_c{b}.hex'
             cb_hex[hname] = (bdata, bw)
@@ -1727,7 +1727,7 @@ endmodule'''
             elif macros:
                 memories.append(f'    wire [{V * EM - 1}:0] ep_mul_q;')
                 rom_specs.append({'name': 'permacast_rom_ep_mul', 'hex': '0_ep_mul.hex',
-                                  'depth': ep_mul_rows, 'width': V * EM})
+                                  'depth': ep_mul_rows, 'width': V * EM, 'elem_bits': EM})
             else:
                 memories.append(f'    reg [{V * EM - 1}:0] ep_mul_m [0:{ep_mul_rows - 1}], ep_mul_q;')
                 memories.append('    initial $readmemh("0_ep_mul.hex", ep_mul_m);')
@@ -1741,7 +1741,7 @@ endmodule'''
             elif macros:
                 memories.append(f'    wire [{V * EA - 1}:0] ep_add_q;')
                 rom_specs.append({'name': 'permacast_rom_ep_add', 'hex': '0_ep_add.hex',
-                                  'depth': ep_add_rows, 'width': V * EA})
+                                  'depth': ep_add_rows, 'width': V * EA, 'elem_bits': EA})
             else:
                 memories.append(f'    reg [{V * EA - 1}:0] ep_add_m [0:{ep_add_rows - 1}], ep_add_q;')
                 memories.append('    initial $readmemh("0_ep_add.hex", ep_add_m);')

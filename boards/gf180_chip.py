@@ -219,6 +219,7 @@ def build_rom_banks(
     voltage: str = '5p0',
     max_bank_bits: int = 393216,
     col_mux_override: int | None = None,
+    encode: str = 'auto',
 ) -> tuple[list[dict], Path]:
     """Slice each ROM in macros.json into power-of-two-addressed 1T NOR Mask-ROM
     banks via boards/gf180_rom.py and emit permacast_gf180_roms.v."""
@@ -267,7 +268,9 @@ def build_rom_banks(
                     if math.ceil(len(chunk) / cand) <= 512:
                         cm = cand
                         break
-            meta = gen_rom(ch_hex, bdir, name=bname, voltage=voltage, width=width, col_mux=cm)
+            sym_bits = rs.get('elem_bits')
+            meta = gen_rom(ch_hex, bdir, name=bname, voltage=voltage, width=width, col_mux=cm,
+                           encode=encode, sym_bits=sym_bits)
             meta['parent_rom'] = rname
             meta['bank_index'] = bi
             meta['instance'] = f'u_chip.model.u_{short}.u_b{bi}'
@@ -664,6 +667,7 @@ def assemble(
     clock_period: float = 33.3,
     divide: int | None = None,
     emit_librelane: bool = True,
+    encode: str = 'auto',
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     rtl_dir = out_dir / 'rtl'
@@ -678,7 +682,7 @@ def assemble(
     manifest = json.loads(files['macros.json'])
 
     rom_banks, rom_wrap = build_rom_banks(
-        manifest['roms'], rtl_dir, out_dir, voltage=voltage, max_bank_bits=max_bank_bits
+        manifest['roms'], rtl_dir, out_dir, voltage=voltage, max_bank_bits=max_bank_bits, encode=encode
     )
     sram_wrap = out_dir / 'permacast_gf180_srams.v'
     sram_plans = emit_sram_wrapper(manifest['srams'], sram_wrap)
@@ -688,15 +692,23 @@ def assemble(
     rom_area = sum(b['macro_area_mm2'] for b in rom_banks)
     sram_area = sum(p['area_mm2'] for p in sram_plans)
     sram_count = sum(p['count'] for p in sram_plans)
+    raw_zeros = sum(b['raw_zero_bits'] for b in rom_banks)
+    enc_zeros = sum(b['zero_bits'] for b in rom_banks)
+    tot_bits = sum(b['total_bits'] for b in rom_banks)
     summary = dict(
         model=model_path.stem,
         lanes=manifest['lanes'],
         io=manifest['io'],
         voltage=voltage,
+        encode=encode,
         clock_period_ns=clock_period,
         uart_divide=divide,
         rom_banks=len(rom_banks),
         rom_bits=sum(b['used_bits'] for b in rom_banks),
+        rom_total_bits=tot_bits,
+        rom_raw_nmos=raw_zeros,
+        rom_nmos=enc_zeros,
+        rom_nmos_saved_pct=round(100.0 * (raw_zeros - enc_zeros) / max(raw_zeros, 1), 2),
         rom_area_mm2=round(rom_area, 4),
         sram_macros=sram_count,
         sram_area_mm2=round(sram_area, 4),
@@ -784,6 +796,8 @@ def main() -> None:
     ap.add_argument('--max-bank-bits', type=int, default=393216, help='Max bits per ROM bank (default: 384 Kb)')
     ap.add_argument('--clock-period', type=float, default=33.3, help='Target clock period in ns (default: 33.3 = 30 MHz)')
     ap.add_argument('--divide', type=int, default=None, help='UART clock divider (default: 115200 baud at clock-period)')
+    ap.add_argument('--encode', choices=('auto', 'none', 'col', 'sym'), default='auto',
+                    help='Transistor-minimal 1T Mask-ROM encoding (default: auto)')
     ap.add_argument('--no-librelane', action='store_true', help='Skip LibreLane hierarchical config emission')
     ap.add_argument('--refine-m4-obs', action='store_true', help='Refine hardened ROM bank LEF OBS Metal4 from GDS (requires klayout.db)')
     args = ap.parse_args()
@@ -796,9 +810,11 @@ def main() -> None:
     s = assemble(args.model, args.out, matrix=args.matrix, vector=args.vector,
                  voltage=args.voltage, max_bank_bits=args.max_bank_bits,
                  clock_period=args.clock_period, divide=args.divide,
-                 emit_librelane=not args.no_librelane)
-    print(f"{s['model']} ({s['voltage']}V, {s['lanes']['matrix']}x{s['lanes']['vector']}, {1000/s['clock_period_ns']:.1f} MHz, DIVIDE={s['uart_divide']}):")
+                 emit_librelane=not args.no_librelane, encode=args.encode)
+    print(f"{s['model']} ({s['voltage']}V, {s['lanes']['matrix']}x{s['lanes']['vector']}, {1000/s['clock_period_ns']:.1f} MHz, DIVIDE={s['uart_divide']}, enc={s['encode']}):")
     print(f"  ROM  : {s['rom_banks']} banks, {s['rom_bits']:,} bits, {s['rom_area_mm2']:.3f} mm^2 raw array")
+    print(f"  NMOS : {s['rom_nmos']:,} / {s['rom_total_bits']:,} ({100*s['rom_nmos']/max(s['rom_total_bits'],1):.1f}%, "
+          f"-{s['rom_nmos_saved_pct']:.1f}% vs raw {s['rom_raw_nmos']:,})")
     print(f"  SRAM : {s['sram_macros']} foundry macros, {s['sram_area_mm2']:.3f} mm^2")
     print(f"  Macro total: {s['total_macro_area_mm2']:.3f} mm^2 ({s['wafer_space_core_pct']:.1f}% of 12.92 mm^2 wafer.space 1x1 core)")
     if 'top_floorplan' in s:

@@ -20,7 +20,7 @@ import torch.nn.functional as F
 
 import driving_data as dd
 from ref import Model
-from train import STEP, _IntScan, export, qshr, shift_for, ste, triton
+from train import STEP, _IntScan, export, nmos_penalty, qshr, shift_for, ste, triton
 
 
 def qweight(p, spec):
@@ -340,6 +340,8 @@ def main():
     p.add_argument('--no-shift', action='store_true', help='omit 1-frame shift states p/q (compact --tiny ASIC)')
     p.add_argument('--no-ffn', action='store_true', help='omit ReLU-GLU FFN (compact --tiny ASIC)')
     p.add_argument('--post-shift', action='store_true', help='post-shift 8-bit biases without s_W scales (--tiny ASIC)')
+    p.add_argument('--nmos-reg', type=float, default=0.0,
+                   help='1T Mask-ROM Transistor-Deletion QAT penalty weight on expected p0')
     p.add_argument('--wandb', action='store_true')
     p.add_argument('--wandb-project', default='permacast')
     p.add_argument('--wandb-entity', default=None)
@@ -408,8 +410,10 @@ def main():
         bright = torch.empty((args.batch, 1, 1), device=device).uniform_(-35.0, 35.0)
         xb = (xb * contrast + bright).round().clamp(-128.0, 127.0)
 
-        pred = forward_fast(quantized(), xb, cfg, dropout=args.dropout)
-        loss = F.l1_loss(pred, yb)
+        q = quantized()
+        pred = forward_fast(q, xb, cfg, dropout=args.dropout)
+        mae_l = F.l1_loss(pred, yb)
+        loss = mae_l + args.nmos_reg * nmos_penalty(latent, spec, q) if args.nmos_reg > 0 else mae_l
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(latent.values(), 1.0)
@@ -429,7 +433,8 @@ def main():
                 if vmae < best_mae:
                     best_mae = vmae
                     best_state = {k: v.detach().cpu().clone() for k, v in latent.items()}
-                print(f'step {step:5d}: train {loss.item():.1f} cm | valid {vmae:.1f} cm (best {best_mae:.1f} cm)', flush=True)
+                p0_s = f', p0={nmos_penalty(latent, spec, q).item():.3f}' if args.nmos_reg > 0 else ''
+                print(f'step {step:5d}: train {mae_l.item():.1f} cm | valid {vmae:.1f} cm (best {best_mae:.1f} cm){p0_s}', flush=True)
                 if wb is not None:
                     wb.log({'train/mae_cm': loss.item(), 'valid/mae_cm': vmae, 'lr': sched.get_last_lr()[0]}, step=step)
 

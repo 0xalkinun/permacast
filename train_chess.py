@@ -17,7 +17,7 @@ import torch.nn.functional as F
 
 import chess_data as cd
 from ref import Model
-from train import SCALE, export, qshr, shift_for, ste
+from train import SCALE, export, nmos_penalty, qshr, shift_for, ste
 
 
 def qweight(p, spec):
@@ -252,6 +252,8 @@ def main():
     p.add_argument('--batch', type=int, default=2048)
     p.add_argument('--rate', type=float, default=6e-3)
     p.add_argument('--dropout', type=float, default=0.0, help='training-only residual dropout (zero export cost)')
+    p.add_argument('--nmos-reg', type=float, default=0.0,
+                   help='1T Mask-ROM Transistor-Deletion QAT penalty weight on expected p0')
     p.add_argument('--wandb', action='store_true')
     p.add_argument('--wandb-project', default='permacast')
     p.add_argument('--wandb-entity', default=None)
@@ -298,8 +300,10 @@ def main():
     for step in range(args.steps):
         idx = rng.integers(0, len(tr_buf), size=args.batch)
         xb, yb = decode_batch(tr_buf[idx], device)
-        logits = forward_fast(quantized(), xb, cfg, dropout=args.dropout) / SCALE
-        loss = F.cross_entropy(logits, yb) / math.log(2)
+        q = quantized()
+        logits = forward_fast(q, xb, cfg, dropout=args.dropout) / SCALE
+        ce = F.cross_entropy(logits, yb) / math.log(2)
+        loss = ce + args.nmos_reg * nmos_penalty(latent, spec, q) if args.nmos_reg > 0 else ce
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(latent.values(), 1.0)
@@ -321,7 +325,8 @@ def main():
                 if vbpm < best_vbpm:
                     best_vbpm = vbpm
                     best_state = {k: v.detach().cpu().clone() for k, v in latent.items()}
-                print(f'step {step:5d}: train {loss.item():.3f} bpm | valid {vbpm:.3f} bpm, top1 {vacc:.2f}%', flush=True)
+                p0_s = f', p0={nmos_penalty(latent, spec, q).item():.3f}' if args.nmos_reg > 0 else ''
+                print(f'step {step:5d}: train {ce.item():.3f} bpm | valid {vbpm:.3f} bpm, top1 {vacc:.2f}%{p0_s}', flush=True)
                 if wb is not None:
                     wb.log({'train/bpm': loss.item(), 'valid/bpm': vbpm, 'valid/top1': vacc, 'lr': sched.get_last_lr()[0]}, step=step)
 
