@@ -543,6 +543,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
             for s in sl_list:
                 if tiny and depth[n] == 1 and sl_d[s] > 1:
                     continue
+                if macros and ((sl_w[s] <= 8) != (width[n] <= 8) or (sl_w[s] <= 4) != (width[n] <= 4)):
+                    continue
                 if not compatible(ivs[n], sl_segs[s]):
                     continue
                 cost = max(sl_d[s], depth[n]) * max(sl_w[s], width[n]) - sl_d[s] * sl_w[s]
@@ -559,8 +561,9 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     else:
         active, slots, slot, s_depth, s_width = _schedule_and_color(False)
 
-    def pack_banks(items, item_w, item_d, read_sets):
+    def pack_banks(items, item_w, item_d, read_sets, byte_bucket=False):
         """Color items that are never read in the same op into depth-concatenated banks."""
+        bucket = lambda w: (0 if w <= 4 else (w + 7) // 8)
         conf = {x: set() for x in items}
         for rs in read_sets:
             for x in rs:
@@ -568,7 +571,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
         banks, bank_w, bank_d, color = [], [], [], {}
         for x in sorted(items, key=lambda x: (item_w[x], len(conf[x]), item_d[x]), reverse=True):
             used = {color[o] for o in conf[x] if o in color}
-            cands = [b for b in range(len(banks)) if b not in used]
+            cands = [b for b in range(len(banks))
+                     if b not in used and (not byte_bucket or bucket(bank_w[b]) == bucket(item_w[x]))]
             if cands:
                 b = min(cands, key=lambda b: (bank_d[b] + item_d[x] > 512,
                                               abs(bank_w[b] - item_w[x]),
@@ -589,7 +593,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     # shared RAM banks so they infer BRAMs instead of LUTRAM/FFs without adding
     # address adders or 512-word BRAM spills to already-large memories.
     cvecs = [n for n, how in layout.items() if how == 'vector' and n in m.const]
-    small_c = [n for n in cvecs if tiny or depth[n] <= 64]
+    small_c = [n for n in cvecs if tiny or macros or depth[n] <= 64]
     big_c = [n for n in cvecs if n not in small_c]
     small_c_set = set(small_c)
     cbanks = (pack_banks(small_c, width, depth, [r & small_c_set for _, _, r in active]) if small_c else []) + [[n] for n in big_c]
@@ -605,10 +609,11 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     if tiny:
         rbanks = [[s] for s in slots]
     else:
-        # Keep a matmul destination and the next op's destination in separate
-        # RAM banks so the store engine drains without write-port stalls.
-        small_s = [s for s in slots if s_depth[s] <= 64]
-        big_s = [s for s in slots if s_depth[s] > 64]
+        # Keep a matmul destination and the next op's destination (and in 1RW
+        # --macros mode, any next-op read source) in separate RAM banks so the
+        # store engine drains without write-port or 1RW port conflicts.
+        small_s = [s for s in slots if macros or s_depth[s] <= 64]
+        big_s = [s for s in slots if s not in small_s]
         small_s_set = set(small_s)
         r_confs = [{slot[n] for n in r if n in slot and slot[n] in small_s_set} for _, _, r in active]
         for idx, (kind, y, r) in enumerate(active):
@@ -620,7 +625,11 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
                 ny = active[idx + 1][1]
                 if ny in slot and slot[ny] != slot[y] and slot[y] in small_s_set and slot[ny] in small_s_set:
                     r_confs.append({slot[y], slot[ny]})
-        rbanks = (pack_banks(small_s, s_width, s_depth, r_confs) if small_s else []) + [[s] for s in big_s]
+                if macros and slot[y] in small_s_set:
+                    for nr in active[idx + 1][2]:
+                        if nr in slot and slot[nr] in small_s_set and slot[nr] != slot[y]:
+                            r_confs.append({slot[y], slot[nr]})
+        rbanks = (pack_banks(small_s, s_width, s_depth, r_confs, byte_bucket=macros) if small_s else []) + [[s] for s in big_s]
     s_bank, s_off, rb_width, rb_depth = {}, {}, {}, {}
     for b, members in enumerate(rbanks):
         off = 0

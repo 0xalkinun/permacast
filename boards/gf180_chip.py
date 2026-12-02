@@ -430,8 +430,9 @@ def plan_top_floorplan(
     ch: float = 52.0,
     margin: float = 16.0,
 ) -> dict:
-    """Shelf-pack hardened ROM banks (top-left) + foundry SRAMs (right edge)
-    inside the wafer.space 1x1 core (3,040 x 4,250 um = 12.92 mm^2)."""
+    """Shelf-pack hardened ROM banks + foundry SRAMs inside the wafer.space 1x1 core
+    (3,040 x 4,250 um = 12.92 mm^2). Uses a dedicated right-edge SRAM column when
+    all SRAMs fit vertically, otherwise falls back to unified 2D shelf packing."""
     sram_items = []
     for sp in sram_plans:
         for inst in sp['instances']:
@@ -439,43 +440,103 @@ def plan_top_floorplan(
                 kind='sram', macro=sp['macro'], instance=inst,
                 w=sp['macro_w_um'], h=sp['macro_h_um'],
             ))
-    max_sram_w = max((s['w'] for s in sram_items), default=0.0)
-    sram_x = round(die_w - margin - max_sram_w, 2)
-    sram_y_cur = die_h - margin
-    placed: list[dict] = []
-    for s in sram_items:
-        y = round(sram_y_cur - s['h'], 2)
-        placed.append({**s, 'x': sram_x, 'y': y, 'orientation': 'N'})
-        sram_y_cur = y - (ch + 15.0)
+    rom_items = [
+        dict(
+            kind='rom', macro=b['macro'], instance=b['instance'],
+            w=b['hardened_fp']['die_w'], h=b['hardened_fp']['die_h'],
+        )
+        for b in bank_metas
+    ]
 
-    rom_x_limit = (sram_x - ch - 20.0) if sram_items else (die_w - margin)
-    # Sort ROM banks tallest-first (stable) for tight top-to-bottom shelf packing
-    rom_items = sorted(
-        [
-            dict(
-                kind='rom', macro=b['macro'], instance=b['instance'],
-                w=b['hardened_fp']['die_w'], h=b['hardened_fp']['die_h'],
-            )
-            for b in bank_metas
-        ],
-        key=lambda r: (-r['h'], -r['w'], r['macro']),
-    )
-    cur_x = margin
-    shelf_top = die_h - margin
-    shelf_h = 0.0
-    for r in rom_items:
-        if cur_x > margin and cur_x + r['w'] > rom_x_limit:
-            shelf_top -= shelf_h + ch + 10.0
-            cur_x = margin
-            shelf_h = 0.0
-        y = round(shelf_top - r['h'], 2)
-        if y < margin:
-            raise ValueError(
-                f"Macro {r['macro']} ({r['w']}x{r['h']} um) does not fit inside {die_w}x{die_h} um core"
-            )
-        placed.append({**r, 'x': round(cur_x, 2), 'y': y, 'orientation': 'N'})
-        cur_x += r['w'] + ch
-        shelf_h = max(shelf_h, r['h'])
+    def _try_split(gap: float) -> list[dict] | None:
+        max_sram_w = max((s['w'] for s in sram_items), default=0.0)
+        sram_x = round(die_w - margin - max_sram_w, 2)
+        sram_y_cur = die_h - margin
+        pl: list[dict] = []
+        for s in sram_items:
+            y = round(sram_y_cur - s['h'], 2)
+            if y < margin:
+                return None
+            pl.append({**s, 'x': sram_x, 'y': y, 'orientation': 'N'})
+            sram_y_cur = y - (gap + 15.0)
+        rom_x_limit = (sram_x - gap - 20.0) if sram_items else (die_w - margin)
+        cur_x, shelf_top, shelf_h = margin, die_h - margin, 0.0
+        for r in sorted(rom_items, key=lambda r: (-r['h'], -r['w'], r['macro'])):
+            if cur_x > margin and cur_x + r['w'] > rom_x_limit:
+                shelf_top -= shelf_h + gap + 10.0
+                cur_x, shelf_h = margin, 0.0
+            y = round(shelf_top - r['h'], 2)
+            if y < margin or cur_x + r['w'] > rom_x_limit + 1e-6:
+                return None
+            pl.append({**r, 'x': round(cur_x, 2), 'y': y, 'orientation': 'N'})
+            cur_x += r['w'] + gap
+            shelf_h = max(shelf_h, r['h'])
+        return pl
+
+    def _try_unified(gap: float) -> list[dict] | None:
+        # 2D MaxRects best-short-side-fit packer (all orientation='N', exact channel clearance >= gap)
+        items = sorted(rom_items + sram_items, key=lambda r: (-r['w'] * r['h'], -r['h'], r['macro']))
+        # Track free rectangles [x0, y0, x1, y1] where macros sit at [x0, y0, x0+w, y0+h]
+        # Pad each macro's reserved footprint by +gap on right/top; allow flush at die edge (+gap virtual border)
+        free = [(margin, margin, die_w - margin + gap, die_h - margin + gap)]
+        pl: list[dict] = []
+        for it in items:
+            rw, rh = it['w'] + gap, it['h'] + gap
+            best = None
+            for fx0, fy0, fx1, fy1 in free:
+                if fx1 - fx0 + 1e-6 >= rw and fy1 - fy0 + 1e-6 >= rh:
+                    # Prefer top-left placement with tightest short-side fit
+                    short_side = min((fx1 - fx0) - rw, (fy1 - fy0) - rh)
+                    y_top = fy1 - rh  # align to top of free rect for clean top-down packing
+                    key = (round(short_side, 2), -round(y_top, 2), round(fx0, 2))
+                    if best is None or key < best[0]:
+                        best = (key, fx0, y_top)
+            if best is None:
+                return None
+            _, px, py = best
+            x0, y0 = round(px, 2), round(py, 2)
+            # Adjust top-aligned y0 because virtual top border had +gap
+            if y0 + it['h'] > die_h - margin + 1e-6:
+                y0 = round(die_h - margin - it['h'], 2)
+            if x0 + it['w'] > die_w - margin + 1e-6 or y0 < margin - 1e-6:
+                return None
+            rx0, ry0, rx1, ry1 = x0, y0, x0 + it['w'] + gap, y0 + it['h'] + gap
+            pl.append({**it, 'x': x0, 'y': y0, 'orientation': 'N'})
+            # Split overlapping free rectangles
+            new_free = []
+            for fx0, fy0, fx1, fy1 in free:
+                if rx0 >= fx1 - 1e-6 or rx1 <= fx0 + 1e-6 or ry0 >= fy1 - 1e-6 or ry1 <= fy0 + 1e-6:
+                    new_free.append((fx0, fy0, fx1, fy1))
+                    continue
+                if rx0 > fx0 + 1e-6:
+                    new_free.append((fx0, fy0, rx0, fy1))
+                if rx1 < fx1 - 1e-6:
+                    new_free.append((rx1, fy0, fx1, fy1))
+                if ry0 > fy0 + 1e-6:
+                    new_free.append((fx0, fy0, fx1, ry0))
+                if ry1 < fy1 - 1e-6:
+                    new_free.append((fx0, ry1, fx1, fy1))
+            # Prune contained rectangles
+            free = [
+                a for i, a in enumerate(new_free)
+                if not any(
+                    i != j and b[0] <= a[0] + 1e-6 and b[1] <= a[1] + 1e-6
+                    and b[2] >= a[2] - 1e-6 and b[3] >= a[3] - 1e-6
+                    for j, b in enumerate(new_free)
+                )
+            ]
+        return pl
+
+    placed = _try_split(ch)
+    if placed is None:
+        for gap in (ch, 40.0, 28.0, 20.0):
+            placed = _try_unified(gap)
+            if placed is not None:
+                break
+    if placed is None:
+        raise ValueError(
+            f"Macros ({len(rom_items)} ROM + {len(sram_items)} SRAM) do not fit inside {die_w}x{die_h} um core"
+        )
 
     # Sanity-check zero overlaps (including channel clearance) and in-bounds
     for i, a in enumerate(placed):
