@@ -112,7 +112,6 @@ def emit_sram_wrapper(sram_specs: list[dict], out_path: Path) -> list[dict]:
         pl = plan_sram(depth, width)
         pl.update(id=sid, depth=depth, width=width, instances=[])
         plans.append(pl)
-        kw = 'if' if idx == 0 else 'else if'
         ab = _ab(depth)
         pack = pl['pack']
         lp = (pack - 1).bit_length()
@@ -121,7 +120,7 @@ def emit_sram_wrapper(sram_specs: list[dict], out_path: Path) -> list[dict]:
         n_d = pl['n_depth']
         n_w = pl['n_width']
         mname = pl['macro']
-        lines.append(f'        {kw} (ID == {sid}) begin : g_r{sid}')
+        lines.append(f'        if (ID == {sid}) begin : g_r{sid}')
         if pack > 1:
             # Sub-word lane packing via active-low WEN[7:0] bit write mask
             eff_ab = max(1, ab - lp)
@@ -372,7 +371,9 @@ def plan_bank_floorplan(meta: dict) -> dict:
     rows = meta['rows']
     wbits = meta['word_bits']
     left_w = float(math.ceil(max(85.0, min(115.0, 58.0 + rows * 0.102)) / 5.0) * 5)
-    bot_h = float(math.ceil(max(85.0, min(135.0, 62.0 + wbits * 0.355)) / 5.0) * 5)
+    # Account for output-register/mux stdcell area (~360 um^2 per output bit) along bottom strip
+    min_bot_for_w = (wbits * 360.0) / max(aw, 120.0)
+    bot_h = float(math.ceil(max(85.0, 62.0 + wbits * 0.355, min_bot_for_w) / 5.0) * 5)
     die_w = float(math.ceil((left_w + aw + 14.0) / 10.0) * 10)
     die_h = float(math.ceil((bot_h + ah + 14.0) / 10.0) * 10)
     return dict(
@@ -537,8 +538,7 @@ def emit_librelane_configs(
             macros[mname] = dict(
                 gds=[f'{fdir}/gds/{mname}.gds'],
                 lef=[f'{fdir}/lef/{mname}.lef'],
-                nl=[f'{fdir}/nl/{mname}.nl.v'],
-                pnl=[f'{fdir}/pnl/{mname}.pnl.v'],
+                vh=[f'{fdir}/vh/{mname}.vh'],
                 lib={
                     'nom_tt_025C_5v00': [f'{fdir}/lib/nom_tt_025C_5v00/{mname}__nom_tt_025C_5v00.lib'],
                     'min_tt_025C_5v00': [f'{fdir}/lib/min_tt_025C_5v00/{mname}__min_tt_025C_5v00.lib'],
@@ -558,6 +558,7 @@ def emit_librelane_configs(
                 macros[mname] = dict(
                     gds=[f'{sdir}/gds/{mname}.gds'],
                     lef=[f'{sdir}/lef/{mname}.lef'],
+                    vh=[f'{sdir}/verilog/{mname}__blackbox.v'],
                     spice=[f'{sdir}/spice/{mname}.spice'],
                     lib={
                         '*_tt_025C_5v00': [f'{sdir}/lib/{mname}__tt_025C_5v00.lib'],
