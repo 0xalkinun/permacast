@@ -670,4 +670,52 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(tb), str(tdir / '3p3/rom_3p3.v'), str(tdir / '5p0/rom_5p0.v'),
                     '--Mdir', str(tdir / 'obj'), '-o', 'sim'], cwd=tmp, check=True, capture_output=True)
     subprocess.run([str(tdir / 'obj/sim')], cwd=tmp, check=True, capture_output=True)
+
+# Verify --macros (external RD=2 ROMs, 1RW single-port SRAMs, fused store-engine argmax) bit-exact vs ref.py.
+import json as _json
+from compile import compile as _compile
+with tempfile.TemporaryDirectory() as tmp:
+    tdir = Path(tmp)
+    mrng = np.random.default_rng(123)
+    W1 = mrng.integers(-3, 4, size=(12, 16))
+    s1 = mrng.integers(-8, 9, size=(12,))
+    b1 = mrng.integers(-30, 31, size=(12,))
+    W2 = mrng.integers(-3, 4, size=(19, 12))
+    s2 = mrng.integers(-8, 9, size=(19,))
+    b2 = mrng.integers(-30, 31, size=(19,))
+    fmt_c = lambda name, arr: [f'const {name} ' + ' '.join(map(str, arr.shape))] + [
+        ' '.join(map(str, row)) for row in arr.reshape(-1, arr.shape[-1]).tolist()
+    ]
+    macro_pc = '\n'.join([
+        'permacast 0', 'in x 16 0 1', 'state h 12 -127 127',
+        *fmt_c('W1', W1), *fmt_c('s1', s1), *fmt_c('b1', b1),
+        *fmt_c('W2', W2), *fmt_c('s2', s2), *fmt_c('b2', b2),
+        'matmul a W1 x', 'mul as a s1', 'add ab as b1', 'shr aq ab 2', 'clamp a1 aq -127 127',
+        'add hn h a1', 'clamp h2 hn -127 127',
+        'matmul y0 W2 h2', 'mul ys y0 s2', 'shr yq ys 2', 'add y yq b2',
+        'argmax choice y', 'next h h2', 'out choice',
+    ]) + '\n'
+    mm = Model(macro_pc)
+    minps = [mrng.integers(0, 2, size=16).tolist() for _ in range(5)]
+    mexp = '\n'.join(str(int(mm.step(x).item())) for x in minps) + '\n'
+    for lanes in [(4, 1, 1), (8, 1, 1), (4, 4, 1)]:
+        od = tdir / f'm_{lanes[0]}_{lanes[1]}'
+        od.mkdir()
+        files = _compile(mm, *lanes, macros=True)
+        for fn, txt in files.items():
+            (od / fn).write_text(txt)
+        man = _json.loads(files['macros.json'])
+        assert len(man['roms']) >= 1
+        # Enforce 1RW single-port safety (no simultaneous read+write on any SRAM bank)
+        vsrc = (od / 'permacast.v').read_text()
+        asserts = [f'    always @(posedge clk) if (!rst && ram_re_{s["id"]} && ram_we_{s["id"]}) $fatal(1, "1RW conflict");'
+                   for s in man['srams']]
+        vsrc = vsrc.replace('endmodule\n\n(* keep_hierarchy', '\n'.join(asserts) + '\nendmodule\n\n(* keep_hierarchy')
+        (od / 'permacast.v').write_text(vsrc)
+        subprocess.run(['verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                        '--top', 'tb', str(ROOT / 'tb.v'), 'permacast.v', 'permacast_macros.v', '--Mdir', 'obj', '-o', 'sim'],
+                       cwd=od, check=True, capture_output=True)
+        (od / 'in').write_text('\n'.join(' '.join(map(str, r)) for r in minps) + '\n')
+        subprocess.run(['./obj/sim', '+in=in', '+out=out', '+seed=1', '+vec=16'], cwd=od, check=True, capture_output=True)
+        assert (od / 'out').read_text() == mexp
 print('ok')

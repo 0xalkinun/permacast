@@ -25,6 +25,7 @@ do everything else, and are no more in number. A word of a vector holds an
 element for each vector lane, and every operation takes a tick per word,
 except the output, which takes a tick per element.
 """
+import json
 import sys
 from math import prod
 from pathlib import Path
@@ -187,18 +188,22 @@ def find_stream_input(m, size, stream):
     return {'y': y, 'w': w, 'R': R, 'N': N}
 
 
-def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
+def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     """The files of the circuit for a model, with its matrix lanes, vector lanes,
     and column unroll factor U (processing U matmul columns per tick):
     permacast.v and a .hex file per constant (mat.hex / mat0.hex+mat1.hex).
     With tiny=True, constants become combinational logic ROMs inside permacast.v
-    and 1x1 models fuse qualifying input/output matmuls to avoid large RAMs."""
+    and 1x1 models fuse qualifying input/output matmuls to avoid large RAMs.
+    With macros=True, large ROMs and single-port 1RW SRAMs are emitted as clean
+    external macro instances alongside permacast_macros.v and macros.json."""
     L, V, U = matrix, vector or vector_lanes(matrix), unroll
     lv = V.bit_length() - 1
     lu = U.bit_length() - 1
     assert L == 1 << L.bit_length() - 1 and V == 1 << lv and U == 1 << lu, 'lanes and unroll must be powers of two'
     assert V <= L and U <= V, 'must satisfy unroll <= vector lanes <= matrix lanes'
     assert not (tiny and U > 1), '--tiny mode requires unroll == 1'
+    assert not (tiny and macros), '--tiny and --macros are mutually exclusive'
+    assert not (macros and U > 1), '--macros mode requires unroll == 1'
     lvu = lv - lu
     S = L // V  # the words of a vector that the sums of the matrix lanes fill
     vec_in = bool(m.shape[m.input])
@@ -280,6 +285,32 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             i_c += 1
     code = fused_code
 
+    # At V == 1 (when not already using --tiny's 1x1 stream_argmax), fuse any
+    # matmul[_ep] -> argmax tail directly into the store engine so large logit
+    # buffers (e.g., 1,858 chess move logits) never allocate RAM.
+    mat_am, mat_am_y = {}, {}
+    if V == 1 and stream is None:
+        am_by_src = {}
+        for idx_c, (cy, cop, cargs) in enumerate(code):
+            if cop == 'argmax' and size[cargs[0]] > 1 and c_uses.get(cargs[0], 0) == 1:
+                am_by_src[cargs[0]] = (idx_c, cy)
+        drop_am = set()
+        new_code = []
+        for idx_c, (cy, cop, cargs) in enumerate(code):
+            if idx_c in drop_am:
+                continue
+            if cop == 'matmul' and cy in am_by_src:
+                am_idx, choice = am_by_src[cy]
+                mat_am[choice] = size[cy]
+                mat_am_y[choice] = cy
+                if cy in mat_ep:
+                    mat_ep[choice] = mat_ep.pop(cy)
+                drop_am.add(am_idx)
+                new_code.append((choice, 'matmul', cargs))
+            else:
+                new_code.append((cy, cop, cargs))
+        code = new_code
+
     def words(n, per=V):
         return -(-n // per)
 
@@ -332,9 +363,9 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
 
     const = {n: contents(n) for n in layout if n in m.const}
     depth = {n: len(const[n]) if n in const else words(size[n]) for n in layout}
-    depth.update({y: words(size[y], L) * S for y, op, _ in code if op == 'matmul'})  # whole rows of sums
+    depth.update({y: words(size[y], L) * S for y, op, _ in code if op == 'matmul' and y not in mat_am})  # whole rows of sums
     width = {n: bits(*m.range[n]) for n in m.range}
-    mat_ys = [mat_ep[y]['nodes'][0] if y in mat_ep else y for y, op, _ in code if op == 'matmul']
+    mat_ys = [mat_ep[y]['nodes'][0] if y in mat_ep else mat_am_y.get(y, y) for y, op, _ in code if op == 'matmul']
     if stream is not None:
         mat_ys.append(stream['mat_y'])
     A = max([width[y] for y in mat_ys] + [1])  # the widest sum computed in permacast_bank
@@ -350,7 +381,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     # Split mat_m into power-of-two main bank + small tail bank when mat_rows
     # barely exceeds a power-of-two BRAM depth (avoids 2x BRAM rounding waste).
     mat_split = None
-    if not tiny and mat_rows > 512:
+    if not tiny and not macros and mat_rows > 512:
         half = 1 << ((mat_rows - 1).bit_length() - 1)
         if 0 < mat_rows - half <= half // 4:
             mat_split = (half, mat_rows - half)
@@ -367,7 +398,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         for y_ep, ep in mat_ep.items():
             for nd in ep['nodes']:
                 EW = max(EW, bits(*m.range[nd]))
-            groups_ep = words(size[y_ep], L)
+            groups_ep = words(mat_am.get(y_ep, size[y_ep]), L)
             pad_elems = groups_ep * L
             if ep['mul'] is not None:
                 c = m.const[ep['mul']]
@@ -438,7 +469,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         k = born[a]
         if any(u > k for u in uses[h]):
             continue
-        if h in base_ops[k][2] and op_kind[a] not in (*ELEMENTWISE, 'take'):
+        if h in base_ops[k][2] and (macros or op_kind[a] not in (*ELEMENTWISE, 'take')):
             continue
         in_place[h] = a
         claimed.add(a)
@@ -484,9 +515,9 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
                 for b2, d2, mm2, ip2 in segs_b:
                     if d1 < b2 or d2 < b1:
                         continue
-                    if d1 == b2 and ip2 and (not mm1 or tiny):
+                    if not macros and d1 == b2 and ip2 and (not mm1 or tiny):
                         continue
-                    if d2 == b1 and ip1 and (not mm2 or tiny):
+                    if not macros and d2 == b1 and ip1 and (not mm2 or tiny):
                         continue
                     return False
             return True
@@ -580,7 +611,11 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         big_s = [s for s in slots if s_depth[s] > 64]
         small_s_set = set(small_s)
         r_confs = [{slot[n] for n in r if n in slot and slot[n] in small_s_set} for _, _, r in active]
-        for idx, (kind, y, _) in enumerate(active):
+        for idx, (kind, y, r) in enumerate(active):
+            if macros and y in slot and slot[y] in small_s_set:
+                for n in r:
+                    if n in slot and slot[n] in small_s_set and slot[n] != slot[y]:
+                        r_confs.append({slot[n], slot[y]})
             if kind == 'matmul' and y in slot and idx + 1 < len(active):
                 ny = active[idx + 1][1]
                 if ny in slot and slot[ny] != slot[y] and slot[y] in small_s_set and slot[ny] in small_s_set:
@@ -748,7 +783,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             if op == 'row':
                 operation(comment, y, rows, 1, f"base = x[{X - 1}:0] * {K}'d{rows}; ", lane(a, 'p'))
             elif op == 'matmul':  # a row of the matrix lanes takes at least the S ticks the store engine needs
-                b, cols, groups = rest[0], size[rest[0]], words(size[y], L)
+                b, cols, groups = rest[0], size[rest[0]], words(mat_am.get(y, size[y]), L)
                 cols_u = words(cols, U)
                 if U == 1:
                     read = f"base = {K}'d{mat_offset[a]}; a = j >> {lv}; t = {lane(b, J_RD)}; "
@@ -838,17 +873,19 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
     computed = mul_decls + computed + mul_logic
     I_N = index(max([o[2] for o in ops] + [1]))
     J_N = index(max([o[3] for o in ops] + [V, 1]))
-    O_N = index(max(list(rb_depth.values()) + [S + 1, 1]))
+    O_N = index(max(list(rb_depth.values()) + [words(n, L) * S for n in mat_am.values()] + [S + 1, 1]))
     A_N = index(max(list(rb_depth.values()) + list(cb_depth.values()) + [1]))
     TW = max([TA, width[m.output]] + ([width[stream['mat_x']]] if stream is not None else []))
     D_BITS = index(max(o[7] for o in ops) + 1)
     has_rand = bool(active_rand) or bool(stream and stream['rand'])
     has_argmax = any(kind == 'argmax' for kind, _, _ in active)
+    has_mat_am = bool(mat_am)
     need_i4 = U > 1 or (stream is not None and RD == 2)
     need_i3 = RD == 2 or (stream is not None)
     need_j2 = RD == 2 or has_argmax
 
     memories, reads, wires, packs, tables, fixed, wslots, cases, results = [], [], [], [], [], [], [], [], []
+    macro_insts, rom_specs, sram_specs = [], [], []
     emitted_roms = set()
     mat_w = L * U * M
     if mats:
@@ -856,6 +893,13 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             memories.append(rom_func('mat', mat_data, M))
             memories.append(f'    reg [{mat_w - 1}:0] mat_d;')
             reads.append(f'        mat_d <= rom_mat(k[{index(mat_rows) - 1}:0]);')
+        elif macros:
+            kb = index(mat_rows)
+            memories.append(f'    wire [{mat_w - 1}:0] mat_d;')
+            macro_insts.append(
+                f'    permacast_rom_mat u_rom_mat (.clk(clk), .cen(!(run && mat)), .addr(k[{kb - 1}:0]), .q(mat_d));'
+            )
+            rom_specs.append({'name': 'permacast_rom_mat', 'hex': mat_hex, 'depth': mat_rows, 'width': mat_w})
         elif mat_split is not None:
             m_half, m_rem = mat_split
             kb0, kb1 = index(m_half), index(m_rem)
@@ -878,8 +922,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         if how == 'matmul' or n in slot or n in c_bank:
             continue
         w = width[n]
-        if how == 'table':  # a copy in each vector lane (or shared logic ROM in tiny mode)
-            if tiny:
+        if how == 'table':  # a copy in each vector lane (or shared logic ROM in tiny/macros mode)
+            if tiny or macros:
                 memories.append(rom_func(n, const[n], w))
                 emitted_roms.add(n)
                 lk = ' '.join(l.replace(f'm_{n}[', f'rom_{n}(').replace('];', ');') for l in lookups[n])
@@ -896,6 +940,17 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             emitted_roms.add(n)
             memories.append(f'    reg [{V * w - 1}:0] d_{n};')
             reads.append(f'        d_{n} <= rom_{n}(k[{index(depth[n]) - 1}:0]);')
+        elif macros and depth[n] * V * w <= 256:
+            memories.append(rom_func(n, const[n], w))
+            emitted_roms.add(n)
+            memories.append(f'    reg [{V * w - 1}:0] q_{n}, d_{n};')
+            reads.append(f'        q_{n} <= rom_{n}(k[{index(depth[n]) - 1}:0]); d_{n} <= q_{n};')
+        elif macros:
+            memories.append(f'    wire [{V * w - 1}:0] d_{n};')
+            macro_insts.append(
+                f'    permacast_rom_{n} u_rom_{n} (.clk(clk), .cen(!run), .addr(k[{index(depth[n]) - 1}:0]), .q(d_{n}));'
+            )
+            rom_specs.append({'name': f'permacast_rom_{n}', 'hex': f'{n}.hex', 'depth': depth[n], 'width': V * w})
         else:
             memories.append(f'    reg [{V * w - 1}:0] m_{n} [0:{depth[n] - 1}], q_{n}, d_{n};')
             memories.append(f'    initial $readmemh("{n}.hex", m_{n});')
@@ -921,6 +976,18 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             memories.append(rom_func(f'c{b}', bdata, bw))
             memories.append(f'    reg [{V * bw - 1}:0] d_c{b};')
             reads.append(f'        d_c{b} <= rom_c{b}({addr_expr});')
+        elif macros and bd * V * bw <= 256:
+            memories.append(rom_func(f'c{b}', bdata, bw))
+            memories.append(f'    reg [{V * bw - 1}:0] q_c{b}, d_c{b};')
+            reads.append(f'        q_c{b} <= rom_c{b}({addr_expr}); d_c{b} <= q_c{b};')
+        elif macros:
+            hname = f'0_c{b}.hex'
+            cb_hex[hname] = (bdata, bw)
+            memories.append(f'    wire [{V * bw - 1}:0] d_c{b};')
+            macro_insts.append(
+                f'    permacast_rom_c{b} u_rom_c{b} (.clk(clk), .cen(!run), .addr({addr_expr}), .q(d_c{b}));'
+            )
+            rom_specs.append({'name': f'permacast_rom_c{b}', 'hex': hname, 'depth': bd, 'width': V * bw})
         else:
             hname = f'0_c{b}.hex'
             cb_hex[hname] = (bdata, bw)
@@ -1226,41 +1293,108 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
         if tiny:
             memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], d_r{b};')
             reads.append(f'        d_r{b} <= m_r{b}[{addr_expr}];')
+        elif macros and bd * V * bw > 64:
+            memories.append(f'    wire [{V * bw - 1}:0] q_r{b};')
+            memories.append(f'    reg [{V * bw - 1}:0] d_r{b};')
+            reads.append(f'        d_r{b} <= q_r{b};')
         else:
             memories.append(f'    reg [{V * bw - 1}:0] m_r{b} [0:{bd - 1}], q_r{b}, d_r{b};')
             reads.append(f'        q_r{b} <= m_r{b}[{addr_expr}]; d_r{b} <= q_r{b};')
         writers = ' || '.join(f'op == {i}' for i in writers_list)
-        if has_mat:
-            if ep_pipe == 2:
-                elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
-                packed = ', '.join(elem(p) for p in reversed(range(V)))
-                reads.append(f'        if (e1_v && e1_dest == {bid[b]}) m_r{b}[e1_oa[{ab - 1}:0]] <= {{{packed}}};')
-            elif ep_pipe == 1:
-                elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
-                packed = ', '.join(elem(p) for p in reversed(range(V)))
-                reads.append(f'        if (left != 0 && dest == {bid[b]}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
-            else:
-                elem = lambda p: f'outs_w[{p * A} +: {bw}]' if bw <= A else f"{{{bw - A}'d0, outs_w[{p * A} +: {A}]}}"
-                packed = ', '.join(elem(p) for p in reversed(range(V)))
-                reads.append(f'        if (left != 0 && dest == {bid[b]}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
-        if has_stream:
-            prefix = 'else ' if has_mat else ''
-            s_ib = index(stream['N'])
-            pad = f"{bw - s_ib}'d0, " if bw > s_ib else ''
-            val_expr = f'{{{pad}s_win}}' if bw > s_ib else f's_win[{bw - 1}:0]'
-            st_off = s_off[slot[stream['choice']]]
-            reads.append(f'        {prefix}if (put[{RD + 2}] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
+        has_mat_norm = any(slot[y] in mset and y not in mat_am for y in stored)
+        has_mat_am_b = any(slot[y] in mset and y in mat_am for y in stored)
+        use_sram_macro = macros and bd * V * bw > 64
         if writers:
-            prefix = 'else ' if (has_mat or has_stream) else ''
-            reads.append(f'        {prefix}if (put[{RD} + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
             wires.append(f'    wire [{V * bw - 1}:0] r_r{b};')
             packs.append(f'        assign r_r{b}[p*{bw} +: {bw}] = r[{bw - 1}:0];')
-        if b == in_bank:
-            prefix = 'else ' if (has_mat or has_stream or writers) else ''
-            if sin is not None:
-                reads.append(f'        {prefix}if (in_take) begin {" ".join(sin_writes)} end')
-            else:
-                reads.append(f'        {prefix}if (in_we) m_r{b}[in_wa] <= in_word;')
+        if use_sram_macro:
+            we_terms, wa_expr, wd_expr = [], f"{ab}'d0", f"{V * bw}'d0"
+            if has_mat_norm:
+                if ep_pipe == 2:
+                    elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
+                    packed = '{' + ', '.join(elem(p) for p in reversed(range(V))) + '}'
+                    c_m = f'(e1_v && e1_dest == {bid[b]}' + (' && !e1_am)' if has_mat_am else ')')
+                    we_terms.append((c_m, f'e1_oa[{ab - 1}:0]', packed))
+                elif ep_pipe == 1:
+                    elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
+                    packed = '{' + ', '.join(elem(p) for p in reversed(range(V))) + '}'
+                    c_m = f'(left != 0 && dest == {bid[b]}' + (' && !ep_am)' if has_mat_am else ')')
+                    we_terms.append((c_m, f'oa[{ab - 1}:0]', packed))
+                else:
+                    elem = lambda p: f'outs_w[{p * A} +: {bw}]' if bw <= A else f"{{{bw - A}'d0, outs_w[{p * A} +: {A}]}}"
+                    packed = '{' + ', '.join(elem(p) for p in reversed(range(V))) + '}'
+                    c_m = f'(left != 0 && dest == {bid[b]}' + (' && !ep_am)' if has_mat_am else ')')
+                    we_terms.append((c_m, f'oa[{ab - 1}:0]', packed))
+            if has_mat_am_b:
+                am_d_c = f'am_ok && {"e1_dest" if ep_pipe == 2 else "dest"} == {bid[b]}'
+                am_val_b = f"{{{bw - O_N}'d0, am_win}}" if bw > O_N else f'am_win[{bw - 1}:0]'
+                am_wa_b = f'{"e1_am_wa" if ep_pipe == 2 else "ep_am_wa"}[{ab - 1}:0]' if has_multi_rbank else f"{ab}'d0"
+                we_terms.append((f'({am_d_c})', am_wa_b, am_val_b))
+            if writers:
+                we_terms.append((f'(put[{RD} + deep] && ({writers}))', f'o[{ab - 1}:0]', f'r_r{b}'))
+            if b == in_bank:
+                we_terms.append(('in_we', 'in_wa', 'in_word'))
+            we_expr = ' || '.join(c for c, _, _ in we_terms) if we_terms else "1'b0"
+            for c, wa, wd in reversed(we_terms):
+                wa_expr = f'({c}) ? ({wa}) : ({wa_expr})'
+                wd_expr = f'({c}) ? ({wd}) : ({wd_expr})'
+            r_cond_b = ' || '.join(f'op == {i}' for i in readers_list)
+            re_expr = f'run && ({r_cond_b})' if r_cond_b else "1'b0"
+            macro_insts.append(
+                f'    wire ram_we_{b} = {we_expr};\n'
+                f'    wire ram_re_{b} = {re_expr};\n'
+                f'    wire [{ab - 1}:0] ram_addr_{b} = ram_we_{b} ? ({wa_expr}) : ({addr_expr});\n'
+                f'    wire [{V * bw - 1}:0] ram_d_{b} = {wd_expr};\n'
+                f'    permacast_sram #(.DEPTH({bd}), .WIDTH({V * bw}), .ID({b})) u_ram_r{b} (\n'
+                f'        .clk(clk), .rst(rst), .cen(rst || !(ram_re_{b} || ram_we_{b})), .we(ram_we_{b}),\n'
+                f'        .addr(ram_addr_{b}), .d(ram_d_{b}), .q(q_r{b})\n'
+                f'    );'
+            )
+            sram_specs.append({'name': f'u_ram_r{b}', 'id': b, 'depth': bd, 'width': V * bw})
+        else:
+            did_w = False
+            if has_mat_norm:
+                if ep_pipe == 2:
+                    elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
+                    packed = ', '.join(elem(p) for p in reversed(range(V)))
+                    am_g = ' && !e1_am' if has_mat_am else ''
+                    reads.append(f'        if (e1_v && e1_dest == {bid[b]}{am_g}) m_r{b}[e1_oa[{ab - 1}:0]] <= {{{packed}}};')
+                elif ep_pipe == 1:
+                    elem = lambda p: f'e2_out[{p * EW} +: {bw}]' if bw <= EW else f'{{{{{bw - EW}{{e2_out[{p * EW + EW - 1}]}}}}, e2_out[{p * EW} +: {EW}]}}'
+                    packed = ', '.join(elem(p) for p in reversed(range(V)))
+                    am_g = ' && !ep_am' if has_mat_am else ''
+                    reads.append(f'        if (left != 0 && dest == {bid[b]}{am_g}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
+                else:
+                    elem = lambda p: f'outs_w[{p * A} +: {bw}]' if bw <= A else f"{{{bw - A}'d0, outs_w[{p * A} +: {A}]}}"
+                    packed = ', '.join(elem(p) for p in reversed(range(V)))
+                    am_g = ' && !ep_am' if has_mat_am else ''
+                    reads.append(f'        if (left != 0 && dest == {bid[b]}{am_g}) m_r{b}[oa[{ab - 1}:0]] <= {{{packed}}};')
+                did_w = True
+            if has_mat_am_b:
+                prefix = 'else ' if did_w else ''
+                am_d_c = f'am_ok && {"e1_dest" if ep_pipe == 2 else "dest"} == {bid[b]}'
+                am_val_b = f"{{{bw - O_N}'d0, am_win}}" if bw > O_N else f'am_win[{bw - 1}:0]'
+                am_wa_b = f'{"e1_am_wa" if ep_pipe == 2 else "ep_am_wa"}[{ab - 1}:0]' if has_multi_rbank else f"{ab}'d0"
+                reads.append(f'        {prefix}if ({am_d_c}) m_r{b}[{am_wa_b}] <= {am_val_b};')
+                did_w = True
+            if has_stream:
+                prefix = 'else ' if did_w else ''
+                s_ib = index(stream['N'])
+                pad = f"{bw - s_ib}'d0, " if bw > s_ib else ''
+                val_expr = f'{{{pad}s_win}}' if bw > s_ib else f's_win[{bw - 1}:0]'
+                st_off = s_off[slot[stream['choice']]]
+                reads.append(f'        {prefix}if (put[{RD + 2}] && op == {stream_op}) m_r{b}[{ab}\'d{st_off}] <= {val_expr};')
+                did_w = True
+            if writers:
+                prefix = 'else ' if did_w else ''
+                reads.append(f'        {prefix}if (put[{RD} + deep] && ({writers})) m_r{b}[o[{ab - 1}:0]] <= r_r{b};')
+                did_w = True
+            if b == in_bank:
+                prefix = 'else ' if did_w else ''
+                if sin is not None:
+                    reads.append(f'        {prefix}if (in_take) begin {" ".join(sin_writes)} end')
+                else:
+                    reads.append(f'        {prefix}if (in_we) m_r{b}[in_wa] <= in_word;')
     T = RD + max(o[7] for o in ops)  # the stage of the latest result
     for i, (comment, y, rows, cols, read, result, end, lag, tail) in enumerate(ops):
         extra = (' '.join(op_rbase[i]) + ' ') if i in op_rbase else ''
@@ -1285,6 +1419,8 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False):
             if len(ep_shr_vals) > 1 and ep_shr_vals[0] != 0:
                 ep_bits.append(f"op_ep_sh <= {EP_SH_B}'d{ep_shr_vals.index(0)};")
             extra += ' '.join(ep_bits) + (' ' if ep_bits else '')
+        if has_mat_am and y in mat_am and i == stored.get(y):
+            extra += f"op_ep_am <= 1; op_am_n <= {O_N}'d{mat_am[y]}; "
         fixed.append(f"            {i}: begin imax <= {I_N}'d{rows - 1}; jmax <= {J_N}'d{cols - 1}; "
                      + ('' if end is None else f"jend <= {J_N}'d{end}; mat <= 1; ")
                      + (f"deep <= {D_BITS}'d{lag}; " if lag else '') + (f"tail <= {LV}'d{tail}; " if tail else '')
@@ -1548,11 +1684,50 @@ endmodule'''
         assert entrants == [2 * V - 2]  # the winner, as argmax expects
     put_mat_expr = f"put[{mat_put_s}] && mat{'' if stream_op is None else f' && op != {stream_op}'}"
     ep_decls, ep_op_zeros, ep_store_block = '', '', ''
+    am_decls, am_zero_parts, am_put_parts, am_e1_parts, am_block = [], [], [], [], ''
+    if has_mat_am:
+        two_st_am = (ep_pipe == 2)
+        am_val_w = EW if has_ep else A
+        am_decls.append('    reg op_ep_am, ep_am' + (', e1_am;' if two_st_am else ';'))
+        am_decls.append(f'    reg [{O_N - 1}:0] op_am_n, ep_am_n' + (', e1_am_n;' if two_st_am else ';'))
+        if has_multi_rbank:
+            am_decls.append(f'    reg [{O_N - 1}:0] ep_am_wa' + (', e1_am_wa;' if two_st_am else ';'))
+        am_zero_parts += ['op_ep_am <= 0;', 'op_am_n <= 0;']
+        am_put_parts += ['ep_am <= op_ep_am;', 'ep_am_n <= op_am_n;']
+        if has_multi_rbank:
+            am_put_parts.append('ep_am_wa <= wbase;')
+        if two_st_am:
+            am_e1_parts += ['e1_am <= ep_am;', 'e1_am_n <= ep_am_n;']
+            if has_multi_rbank:
+                am_e1_parts.append('e1_am_wa <= ep_am_wa;')
+        am_v_e = 'e1_v && e1_am' if two_st_am else 'left != 0 && ep_am'
+        am_idx_e = 'e1_oa' if two_st_am else 'oa'
+        am_lim_e = 'e1_am_n' if two_st_am else 'ep_am_n'
+        am_val_e = f'$signed(e2_out[{EW - 1}:0])' if has_ep else f'$signed(outs_w[{A - 1}:0])'
+        am_block = (
+            f'    // Fused store-engine argmax (zero length-N logit buffer RAM).\n'
+            f'    reg signed [{am_val_w - 1}:0] am_best;\n'
+            f'    reg [{O_N - 1}:0] am_ix;\n'
+            f'    wire am_ok = ({am_v_e}) && ({am_idx_e} < {am_lim_e});\n'
+            f'    wire signed [{am_val_w - 1}:0] am_val = {am_val_e};\n'
+            f'    wire am_better = ({am_idx_e} == 0) || (am_val > am_best);\n'
+            f'    wire [{O_N - 1}:0] am_win = am_better ? {am_idx_e} : am_ix;\n'
+            f'    always @(posedge clk) begin\n'
+            f'        if (am_ok) begin am_best <= am_better ? am_val : am_best; am_ix <= am_win; end\n'
+            f'    end\n'
+        )
     if has_ep:
         if ep_mul_data is not None:
             if tiny:
                 memories.append(rom_func('ep_mul', ep_mul_data, EM))
                 memories.append(f'    reg [{V * EM - 1}:0] ep_mul_q;')
+            elif macros and ep_mul_rows * V * EM <= 256:
+                memories.append(rom_func('ep_mul', ep_mul_data, EM))
+                memories.append(f'    reg [{V * EM - 1}:0] ep_mul_q1, ep_mul_q;')
+            elif macros:
+                memories.append(f'    wire [{V * EM - 1}:0] ep_mul_q;')
+                rom_specs.append({'name': 'permacast_rom_ep_mul', 'hex': '0_ep_mul.hex',
+                                  'depth': ep_mul_rows, 'width': V * EM})
             else:
                 memories.append(f'    reg [{V * EM - 1}:0] ep_mul_m [0:{ep_mul_rows - 1}], ep_mul_q;')
                 memories.append('    initial $readmemh("0_ep_mul.hex", ep_mul_m);')
@@ -1560,14 +1735,21 @@ endmodule'''
             if tiny:
                 memories.append(rom_func('ep_add', ep_add_data, EA))
                 memories.append(f'    reg [{V * EA - 1}:0] ep_add_q;')
+            elif macros and ep_add_rows * V * EA <= 256:
+                memories.append(rom_func('ep_add', ep_add_data, EA))
+                memories.append(f'    reg [{V * EA - 1}:0] ep_add_q1, ep_add_q;')
+            elif macros:
+                memories.append(f'    wire [{V * EA - 1}:0] ep_add_q;')
+                rom_specs.append({'name': 'permacast_rom_ep_add', 'hex': '0_ep_add.hex',
+                                  'depth': ep_add_rows, 'width': V * EA})
             else:
                 memories.append(f'    reg [{V * EA - 1}:0] ep_add_m [0:{ep_add_rows - 1}], ep_add_q;')
                 memories.append('    initial $readmemh("0_ep_add.hex", ep_add_m);')
         two_st = (ep_pipe == 2)
-        ep_decl_lines = [f'    wire [{V * EW - 1}:0] e2_out;']
+        ep_decl_lines = [f'    wire [{V * EW - 1}:0] e2_out;'] + am_decls
         if share_tiny_mul:
             ep_decl_lines.append(f'    wire signed [{EW - 1}:0] ep_shared_p;')
-        ep_zero_parts, ep_put_parts, ep_e1_parts = [], [], []
+        ep_zero_parts, ep_put_parts, ep_e1_parts = list(am_zero_parts), list(am_put_parts), list(am_e1_parts)
         if ep_mul_data is not None:
             ep_decl_lines.append('    reg op_ep_hm, ep_hm;')
             ep_zero_parts.append('op_ep_hm <= 0;')
@@ -1598,31 +1780,83 @@ endmodule'''
                 ep_e1_parts.append('e1_cl <= ep_cl;')
         if two_st:
             ep_decl_lines.append(f'    reg e1_v;\n    reg [{O_N - 1}:0] e1_oa;\n    reg [{S_BITS - 1}:0] e1_dest;')
-        ep_rom_wires, ep_rom_put, ep_rom_adv, ep_rom_rd = [], [], [], []
-        if ep_mul_data is not None:
-            ep_decl_lines.append(f'    reg [{EPM_K - 1}:0] op_ep_mb' + (', ep_ma;' if S > 1 else ';'))
-            ep_zero_parts.append('op_ep_mb <= 0;')
-            ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_start = op_ep_mb + ({mat_i_s} * {S});')
-            rd_m = lambda addr: f'rom_ep_mul({addr})' if tiny else f'ep_mul_m[{addr}]'
+        ep_rom_wires, ep_rom_put, ep_rom_adv, ep_rom_rd, ep_pre_ctrl = [], [], [], [], []
+        if macros and (ep_mul_data is not None or ep_add_data is not None):
+            # Prefetch RD=2 epilogue ROMs 1 cycle early on put[2] && mat so ep_mul_q/ep_add_q
+            # align with outs_w on the first draining cycle (left == S).
+            ep_rom_wires.append(f'    wire put_mat_pre = put[2] && mat{"" if stream_op is None else f" && op != {stream_op}"};')
             if S > 1:
-                ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_raddr = put_mat ? ep_m_start : ep_ma;')
-                ep_rom_put.append('ep_ma <= ep_m_start + 1;')
-                ep_rom_adv.append('ep_ma <= ep_ma + 1;')
-                ep_rom_rd.append(f'        if ((put_mat && op_ep_hm) || (left > 1 && ep_hm)) ep_mul_q <= {rd_m("ep_m_raddr")};')
-            else:
-                ep_rom_rd.append(f'        if (put_mat && op_ep_hm) ep_mul_q <= {rd_m("ep_m_start")};')
-        if ep_add_data is not None:
-            ep_decl_lines.append(f'    reg [{EPA_K - 1}:0] op_ep_ab' + (', ep_aa;' if S > 1 else ';'))
-            ep_zero_parts.append('op_ep_ab <= 0;')
-            ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_start = op_ep_ab + ({mat_i_s} * {S});')
-            rd_a = lambda addr: f'rom_ep_add({addr})' if tiny else f'ep_add_m[{addr}]'
-            if S > 1:
-                ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_raddr = put_mat ? ep_a_start : ep_aa;')
-                ep_rom_put.append('ep_aa <= ep_a_start + 1;')
-                ep_rom_adv.append('ep_aa <= ep_aa + 1;')
-                ep_rom_rd.append(f'        if ((put_mat && op_ep_ha) || (left > 1 && ep_ha)) ep_add_q <= {rd_a("ep_a_raddr")};')
-            else:
-                ep_rom_rd.append(f'        if (put_mat && op_ep_ha) ep_add_q <= {rd_a("ep_a_start")};')
+                ep_decl_lines.append(f'    reg [{index(S) - 1}:0] ep_rd_left;')
+                if ep_mul_data is not None:
+                    ep_decl_lines.append('    reg ep_hm_r;')
+                if ep_add_data is not None:
+                    ep_decl_lines.append('    reg ep_ha_r;')
+                ep_pre_ctrl.append('        if (ep_rd_left != 0) ep_rd_left <= ep_rd_left - 1;')
+                hm_set = ' ep_hm_r <= op_ep_hm;' if ep_mul_data is not None else ''
+                ha_set = ' ep_ha_r <= op_ep_ha;' if ep_add_data is not None else ''
+                ep_pre_ctrl.append(f'        if (put_mat_pre) begin ep_rd_left <= {index(S)}\'d{S - 1};{hm_set}{ha_set} end')
+                hm_rst = ' ep_hm_r <= 0;' if ep_mul_data is not None else ''
+                ha_rst = ' ep_ha_r <= 0;' if ep_add_data is not None else ''
+                ep_pre_ctrl.append(f'        if (rst) begin ep_rd_left <= 0;{hm_rst}{ha_rst} end')
+            if ep_mul_data is not None:
+                ep_decl_lines.append(f'    reg [{EPM_K - 1}:0] op_ep_mb' + (', ep_ma;' if S > 1 else ';'))
+                ep_zero_parts.append('op_ep_mb <= 0;')
+                ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_start = op_ep_mb + (i2 * {S});')
+                if S > 1:
+                    ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_raddr = put_mat_pre ? ep_m_start : ep_ma;')
+                    ep_rom_wires.append('    wire ep_m_cen = !((put_mat_pre && op_ep_hm) || (ep_rd_left != 0 && ep_hm_r));')
+                    ep_pre_ctrl.append('        if (put_mat_pre) ep_ma <= ep_m_start + 1; else if (ep_rd_left != 0) ep_ma <= ep_ma + 1;')
+                else:
+                    ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_raddr = ep_m_start;')
+                    ep_rom_wires.append('    wire ep_m_cen = !(put_mat_pre && op_ep_hm);')
+                if ep_mul_rows * V * EM <= 256:
+                    ep_rom_rd.append('        if (!ep_m_cen) ep_mul_q1 <= rom_ep_mul(ep_m_raddr); ep_mul_q <= ep_mul_q1;')
+                else:
+                    macro_insts.append(
+                        '    permacast_rom_ep_mul u_rom_ep_mul (.clk(clk), .cen(ep_m_cen), .addr(ep_m_raddr), .q(ep_mul_q));'
+                    )
+            if ep_add_data is not None:
+                ep_decl_lines.append(f'    reg [{EPA_K - 1}:0] op_ep_ab' + (', ep_aa;' if S > 1 else ';'))
+                ep_zero_parts.append('op_ep_ab <= 0;')
+                ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_start = op_ep_ab + (i2 * {S});')
+                if S > 1:
+                    ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_raddr = put_mat_pre ? ep_a_start : ep_aa;')
+                    ep_rom_wires.append('    wire ep_a_cen = !((put_mat_pre && op_ep_ha) || (ep_rd_left != 0 && ep_ha_r));')
+                    ep_pre_ctrl.append('        if (put_mat_pre) ep_aa <= ep_a_start + 1; else if (ep_rd_left != 0) ep_aa <= ep_aa + 1;')
+                else:
+                    ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_raddr = ep_a_start;')
+                    ep_rom_wires.append('    wire ep_a_cen = !(put_mat_pre && op_ep_ha);')
+                if ep_add_rows * V * EA <= 256:
+                    ep_rom_rd.append('        if (!ep_a_cen) ep_add_q1 <= rom_ep_add(ep_a_raddr); ep_add_q <= ep_add_q1;')
+                else:
+                    macro_insts.append(
+                        '    permacast_rom_ep_add u_rom_ep_add (.clk(clk), .cen(ep_a_cen), .addr(ep_a_raddr), .q(ep_add_q));'
+                    )
+        else:
+            if ep_mul_data is not None:
+                ep_decl_lines.append(f'    reg [{EPM_K - 1}:0] op_ep_mb' + (', ep_ma;' if S > 1 else ';'))
+                ep_zero_parts.append('op_ep_mb <= 0;')
+                ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_start = op_ep_mb + ({mat_i_s} * {S});')
+                rd_m = lambda addr: f'rom_ep_mul({addr})' if tiny else f'ep_mul_m[{addr}]'
+                if S > 1:
+                    ep_rom_wires.append(f'    wire [{EPM_K - 1}:0] ep_m_raddr = put_mat ? ep_m_start : ep_ma;')
+                    ep_rom_put.append('ep_ma <= ep_m_start + 1;')
+                    ep_rom_adv.append('ep_ma <= ep_ma + 1;')
+                    ep_rom_rd.append(f'        if ((put_mat && op_ep_hm) || (left > 1 && ep_hm)) ep_mul_q <= {rd_m("ep_m_raddr")};')
+                else:
+                    ep_rom_rd.append(f'        if (put_mat && op_ep_hm) ep_mul_q <= {rd_m("ep_m_start")};')
+            if ep_add_data is not None:
+                ep_decl_lines.append(f'    reg [{EPA_K - 1}:0] op_ep_ab' + (', ep_aa;' if S > 1 else ';'))
+                ep_zero_parts.append('op_ep_ab <= 0;')
+                ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_start = op_ep_ab + ({mat_i_s} * {S});')
+                rd_a = lambda addr: f'rom_ep_add({addr})' if tiny else f'ep_add_m[{addr}]'
+                if S > 1:
+                    ep_rom_wires.append(f'    wire [{EPA_K - 1}:0] ep_a_raddr = put_mat ? ep_a_start : ep_aa;')
+                    ep_rom_put.append('ep_aa <= ep_a_start + 1;')
+                    ep_rom_adv.append('ep_aa <= ep_aa + 1;')
+                    ep_rom_rd.append(f'        if ((put_mat && op_ep_ha) || (left > 1 && ep_ha)) ep_add_q <= {rd_a("ep_a_raddr")};')
+                else:
+                    ep_rom_rd.append(f'        if (put_mat && op_ep_ha) ep_add_q <= {rd_a("ep_a_start")};')
         ep_decls = '\n'.join(ep_decl_lines) + '\n'
         ep_op_zeros = (' ' + ' '.join(ep_zero_parts)) if ep_zero_parts else ''
 
@@ -1669,34 +1903,41 @@ endmodule'''
                 + f'        always @(posedge clk) if (left != 0) begin e1_prod <= {mul_assign};{add_latch} end\n'
             )
             e2_src, add_val = 'e1_prod', 'e1_add'
+            am_rst_e = ' ep_am <= 0; e1_am <= 0;' if has_mat_am else ''
             e1_ctrl = (
                 '        e1_v <= left != 0;\n'
                 '        if (left != 0) begin\n'
                 f'            e1_oa <= oa; e1_dest <= dest;{" " + " ".join(ep_e1_parts) if ep_e1_parts else ""}\n'
                 '        end\n'
-                '        if (rst) begin left <= 0; oa <= 0; dest <= 0; e1_v <= 0; e1_dest <= 0; end\n'
+                f'        if (rst) begin left <= 0; oa <= 0; dest <= 0; e1_v <= 0; e1_dest <= 0;{am_rst_e} end\n'
             )
         else:
             e1_gen = f'        wire signed [{EW - 1}:0] ep_in_ext = ep_in;\n'
             if ep_add_data is not None:
                 e1_gen += f'        wire signed [{EA - 1}:0] ep_aval = $signed(ep_add_q[p*{EA} +: {EA}]);\n'
             e2_src, add_val = 'ep_in_ext', 'ep_aval'
-            e1_ctrl = '        if (rst) begin left <= 0; oa <= 0; dest <= 0; end\n'
+            am_rst_e = ' ep_am <= 0;' if has_mat_am else ''
+            e1_ctrl = f'        if (rst) begin left <= 0; oa <= 0; dest <= 0;{am_rst_e} end\n'
         pre_blk = _shr_block('e2_pre', e2_src, ep_pshr_vals, ps_s)
         add_expr = f"e2_pre + ({ha_s} ? {add_val} : {EW}'sd0)" if ep_add_data is not None else 'e2_pre'
         post_blk = _shr_block('e2_sh', 'e2_sum', ep_shr_vals, sh_s)
         cl_blk = _clamp_block('e2_res', 'e2_sh', ep_clamp_pairs, cl_s)
+        oa_load = (
+            f"((op_ep_am ? {O_N}'d0 : wbase) + {mat_i_s} * {S})" if (has_multi_rbank and has_mat_am) else
+            f"wbase + {mat_i_s} * {S}" if has_multi_rbank else f"{mat_i_s} * {S}"
+        )
         ep_store_block = (
             f'    wire put_mat = {put_mat_expr};\n'
             + ('\n'.join(ep_rom_wires) + '\n' if ep_rom_wires else '')
             + '    always @(posedge clk) begin\n'
             + '        if (left != 0) begin oa <= oa + 1; left <= left - 1; end\n'
             + '        if (put_mat) begin\n'
-            + f"            oa <= {'wbase + ' if has_multi_rbank else ''}{mat_i_s} * {S}; left <= {S}; dest <= wslot;\n"
+            + f'            oa <= {oa_load}; left <= {S}; dest <= wslot;\n'
             + (f'            {" ".join(ep_put_parts)}\n' if ep_put_parts else '')
             + (f'            {" ".join(ep_rom_put)}\n' if ep_rom_put else '')
             + '        end'
             + (f' else if (left > 1) begin {" ".join(ep_rom_adv)} end\n' if ep_rom_adv else '\n')
+            + ('\n'.join(ep_pre_ctrl) + '\n' if ep_pre_ctrl else '')
             + ('\n'.join(ep_rom_rd) + '\n' if ep_rom_rd else '')
             + e1_ctrl
             + '    end\n'
@@ -1709,16 +1950,27 @@ endmodule'''
             + cl_blk
             + f'        assign e2_out[p*{EW} +: {EW}] = e2_res;\n'
             + '    end endgenerate'
+            + ('\n' + am_block if am_block else '')
         )
     else:
+        if has_mat_am:
+            ep_decls = '\n'.join(am_decls) + '\n'
+            ep_op_zeros = ' ' + ' '.join(am_zero_parts)
+        oa_load = (
+            f"((op_ep_am ? {O_N}'d0 : wbase) + {mat_i_s} * {S})" if (has_multi_rbank and has_mat_am) else
+            f"wbase + {mat_i_s} * {S}" if has_multi_rbank else f"{mat_i_s} * {S}"
+        )
         ep_store_block = (
             '    always @(posedge clk) begin\n'
             '        if (left != 0) begin oa <= oa + 1; left <= left - 1; end\n'
-            f"        if ({put_mat_expr}) begin oa <= {'wbase + ' if has_multi_rbank else ''}{mat_i_s} * {S}; left <= {S}; dest <= wslot; end\n"
-            '        if (rst) begin left <= 0; oa <= 0; dest <= 0; end\n'
+            f'        if ({put_mat_expr}) begin oa <= {oa_load}; left <= {S}; dest <= wslot;'
+            + (f' {" ".join(am_put_parts)}' if am_put_parts else '') + ' end\n'
+            + f'        if (rst) begin left <= 0; oa <= 0; dest <= 0;{" ep_am <= 0;" if has_mat_am else ""} end\n'
             '    end'
+            + ('\n' + am_block if am_block else '')
         )
     store_wbusy_expr = (
+        ('left != 0 || e1_v' if ep_pipe == 2 else 'left != 0') if macros else
         '(left != 0) || (e1_v && e1_dest == wslot)' if share_tiny_mul else
         '(left != 0 && dest == wslot) || (e1_v && e1_dest == wslot)' if ep_pipe == 2 else
         'left != 0 && dest == wslot'
@@ -1865,18 +2117,17 @@ module permacast (
     // broadcast operand and control fanout stays O(1) at 512 and 1,024 lanes.
 {bank_inst}
 {ep_store_block}
-{argmax_block}
+{nl.join(macro_insts) + (nl if macro_insts else '')}{argmax_block}
     // Each vector lane: its result r, the vectors it computes where they are
     // read, with the registers that delay them, and its copy of each table.
     generate for (p = 0; p < {V}; p = p + 1) begin : lane
-        reg signed [{W - 1}:0] r;
-{"".join(f"{c}{nl}" for c in computed + tables)}        always @* begin
+        {'reg' if results else 'wire'} signed [{W - 1}:0] r{'' if results else ' = 0'};
+{"".join(f"{c}{nl}" for c in computed + tables)}{f'''        always @* begin
             r = 0;
             case (op)
 {nl.join(results)}
             endcase
-        end
-{nl.join(packs)}
+        end{nl}''' if results else ''}{nl.join(packs)}
     end endgenerate
 
     always @(posedge clk) begin
@@ -1935,16 +2186,74 @@ endmodule
         if ep_add_data is not None:
             files['0_ep_add.hex'] = '\n'.join(f'{sum((v & (1 << EA) - 1) << p * EA for p, v in enumerate(row)):x}'
                                               for row in ep_add_data.tolist()) + '\n'
+    if macros:
+        m_lines = [
+            '// Behavioral simulation models for --macros external ROMs (RD=2) and 1RW SRAMs (RD=1).',
+            '// Replace this file with PDK-specific wrappers (e.g. boards/gf180_rom.py + foundry SRAM) for silicon.',
+        ]
+        for rs in rom_specs:
+            ab = index(rs['depth'])
+            m_lines += [
+                f"module {rs['name']} (",
+                '    input  wire clk,',
+                '    input  wire cen,',
+                f"    input  wire [{ab - 1}:0] addr,",
+                f"    output reg  [{rs['width'] - 1}:0] q",
+                ');',
+                f"    reg [{rs['width'] - 1}:0] mem [0:{rs['depth'] - 1}];",
+                f'    initial $readmemh("{rs["hex"]}", mem);',
+                '    reg cen_q;',
+                f'    reg [{ab - 1}:0] addr_q;',
+                '    always @(posedge clk) begin',
+                '        cen_q <= cen;',
+                '        if (!cen) addr_q <= addr;',
+                '        if (!cen_q) q <= mem[addr_q];',
+                '    end',
+                'endmodule',
+                '',
+            ]
+        if sram_specs:
+            m_lines += [
+                'module permacast_sram #(',
+                '    parameter DEPTH = 256,',
+                '    parameter WIDTH = 8,',
+                '    parameter ID    = 0',
+                ') (',
+                '    input  wire clk,',
+                '    input  wire rst,',
+                '    input  wire cen,',
+                '    input  wire we,',
+                '    input  wire [((DEPTH > 1) ? $clog2(DEPTH) : 1) - 1:0] addr,',
+                '    input  wire [WIDTH - 1:0] d,',
+                '    output reg  [WIDTH - 1:0] q',
+                ');',
+                '    reg [WIDTH - 1:0] mem [0:DEPTH - 1];',
+                '    always @(posedge clk) begin',
+                '        if (!cen && !rst) begin',
+                '            if (we) mem[addr] <= d;',
+                '            else    q <= mem[addr];',
+                '        end',
+                '    end',
+                'endmodule',
+                '',
+            ]
+        files['permacast_macros.v'] = '\n'.join(m_lines)
+        files['macros.json'] = json.dumps({
+            'lanes': {'matrix': L, 'vector': V, 'unroll': U},
+            'io': {'in_len': size[m.input], 'out_len': size[m.output], 'out_bytes': out_b},
+            'roms': rom_specs,
+            'srams': sram_specs,
+        }, indent=2) + '\n'
     return files
 
 
 if __name__ == '__main__':
-    if any(a in ('-h', '--help') for a in sys.argv[1:]) or len([a for a in sys.argv[1:] if a != '--tiny']) < 2:
-        print('usage: python compile.py model.pc out [matrix lanes [vector lanes [unroll]]] [--tiny]')
+    flags = {a for a in sys.argv[1:] if a.startswith('--')}
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if any(a in ('-h', '--help') for a in sys.argv[1:]) or len(args) < 2 or not flags.issubset({'--tiny', '--macros'}):
+        print('usage: python compile.py model.pc out [matrix lanes [vector lanes [unroll]]] [--tiny | --macros]')
         sys.exit(0 if any(a in ('-h', '--help') for a in sys.argv[1:]) else 2)
-    args = [a for a in sys.argv[1:] if a != '--tiny']
-    tiny = '--tiny' in sys.argv[1:]
     model, out = Model(open(args[0]).read()), Path(args[1])
     out.mkdir(exist_ok=True)
-    for name, text in compile(model, *map(int, args[2:]), tiny=tiny).items():
+    for name, text in compile(model, *map(int, args[2:]), tiny='--tiny' in flags, macros='--macros' in flags).items():
         (out / name).write_text(text)
