@@ -716,10 +716,13 @@ def generate(
         '  END VSS',
     ]
     # PRE_B pin (vertical M3 bar joining all N_PRE precharge straps on left edge)
+    pre_gate_area = (N_PRE * cols * (wp * 1e-3) * (lp * 1e-3))
+    wl_gate_area = max(0.05, avg_row_zeros * (wn * 1e-3) * (ln * 1e-3))
     lef += [
         '  PIN PRE_B',
         '    DIRECTION INPUT ;',
         '    USE SIGNAL ;',
+        f'    ANTENNAGATEAREA {pre_gate_area:.4f} LAYER Metal3 ;',
         '    PORT',
         '      LAYER Metal3 ;',
         f'        RECT 0.000 {um(y_pre_lo)} 1.000 {um(y_pre_hi)} ;',
@@ -733,6 +736,7 @@ def generate(
             f'  PIN WL[{r}]',
             '    DIRECTION INPUT ;',
             '    USE SIGNAL ;',
+            f'    ANTENNAGATEAREA {wl_gate_area:.4f} LAYER Metal3 ;',
             '    PORT',
             '      LAYER Metal3 ;',
             f'        RECT 0.000 {um(yw - M3_W // 2)} 1.000 {um(yw + M3_W // 2)} ;',
@@ -752,13 +756,17 @@ def generate(
             '    END',
             f'  END BL[{c}]',
         ]
-    # Obstructions (M1 full, M2 above pins, M3 right of pins & between power rails)
+    # Obstructions (M1 full, M2 above pins + vertical VSS tap trunks down to bottom rail, M3 right of pins)
     lef += [
         '  OBS',
         '    LAYER Metal1 ;',
         f'      RECT 0.000 0.000 {um(total_w)} {um(total_h)} ;',
         '    LAYER Metal2 ;',
         f'      RECT 0.000 1.200 {um(total_w)} {um(total_h)} ;',
+        *[
+            f'      RECT {um(tx - vss_m2_w // 2)} {um(y_vss_rail_0 + 100)} {um(tx + vss_m2_w // 2)} 1.200 ;'
+            for tx in tap_x
+        ],
         '    LAYER Metal3 ;',
         f'      RECT 1.200 {um(y_vss_rail_1 + 200)} {um(total_w)} {um(y_vdd_rail_0 - 200)} ;',
         '  END',
@@ -770,9 +778,13 @@ def generate(
 
     # -----------------------------------------------------------------------
     # Write multi-corner BSIM3-calibrated Liberty (.lib) timing & power views
+    # Uses O(max(rows, cols)) cyclic WL->BL pin mapping so every WL[r] and BL[c]
+    # is fully constrained without O(rows*cols) STA arc explosion.
     # -----------------------------------------------------------------------
     area_um2 = (total_w * 1e-3) * (total_h * 1e-3)
-    wl_rel_pins = ' '.join(f'WL[{r}]' for r in range(rows))
+    bl_wl_map: list[list[int]] = [[] for _ in range(cols)]
+    for idx_m in range(max(rows, cols)):
+        bl_wl_map[idx_m % cols].append(idx_m % rows)
 
     def fmt_lut(lut: list[list[float]]) -> str:
         return ', '.join(f'"{row[0]:.3f}, {row[1]:.3f}"' for row in lut)
@@ -783,8 +795,39 @@ def generate(
         lib_name = f'{array_name}__{ce["corner"]}'
         c_wl_pf = ce['c_wl_ff'] * 1e-3
         c_pre_pf = ce['c_pre_ff'] * 1e-3
-        # Per-bit internal switching energy (pJ = 1e-3 * fJ; Liberty default power_unit = 1pJ when 1V*1mA*1ns)
-        e_bl_pj = ce['e_bl_fj'] * 1e-3
+        # Scale per-bitline dynamic energy by actual ROM zero-bit density (only '0' bits discharge)
+        zero_frac = avg_row_zeros / max(cols, 1)
+        e_bl_pj = ce['e_bl_fj'] * zero_frac * 1e-3
+        pre_lut_s = fmt_lut(ce['pre_lut'])
+        rise_lut_s = fmt_lut(ce['rise_lut'])
+        acc_lut_s = fmt_lut(ce['acc_lut'])
+        fall_lut_s = fmt_lut(ce['fall_lut'])
+        bl_pin_lines: list[str] = []
+        for c in range(cols):
+            wls = ' '.join(f'WL[{r}]' for r in bl_wl_map[c])
+            bl_pin_lines += [
+                f'      pin (BL[{c}]) {{',
+                '        direction : output;',
+                '        max_capacitance : 0.100;',
+                '        timing () {',
+                '          related_pin : "PRE_B";',
+                '          timing_sense : negative_unate;',
+                f'          cell_rise(rom_delay_2x2) {{ values({pre_lut_s}); }}',
+                f'          rise_transition(rom_delay_2x2) {{ values({rise_lut_s}); }}',
+                '        }',
+                '        timing () {',
+                f'          related_pin : "{wls}";',
+                '          timing_sense : negative_unate;',
+                f'          cell_fall(rom_delay_2x2) {{ values({acc_lut_s}); }}',
+                f'          fall_transition(rom_delay_2x2) {{ values({fall_lut_s}); }}',
+                '        }',
+                '        internal_power () {',
+                '          related_pin : "PRE_B";',
+                f'          rise_power(rom_power_1x1) {{ values("{e_bl_pj:.4f}"); }}',
+                '          fall_power(rom_power_1x1) { values("0.0000"); }',
+                '        }',
+                '      }',
+            ]
         lib = [
             '/*',
             f' * {array_name} Liberty view ({ce["corner"]}, Vdd={ce["vdd"]:.2f}V, T={ce["temp"]:.1f}C)',
@@ -842,24 +885,7 @@ def generate(
             '    bus (BL) {',
             '      bus_type : BL_bus;',
             '      direction : output;',
-            '      max_capacitance : 0.100;',
-            '      timing () {',
-            '        related_pin : "PRE_B";',
-            '        timing_sense : negative_unate;',
-            f'        cell_rise(rom_delay_2x2) {{ values({fmt_lut(ce["pre_lut"])}); }}',
-            f'        rise_transition(rom_delay_2x2) {{ values({fmt_lut(ce["rise_lut"])}); }}',
-            '      }',
-            '      timing () {',
-            f'        related_pin : "{wl_rel_pins}";',
-            '        timing_sense : negative_unate;',
-            f'        cell_fall(rom_delay_2x2) {{ values({fmt_lut(ce["acc_lut"])}); }}',
-            f'        fall_transition(rom_delay_2x2) {{ values({fmt_lut(ce["fall_lut"])}); }}',
-            '      }',
-            '      internal_power () {',
-            '        related_pin : "PRE_B";',
-            f'        rise_power(rom_power_1x1) {{ values("{e_bl_pj:.4f}"); }}',
-            '        fall_power(rom_power_1x1) { values("0.0000"); }',
-            '      }',
+            *bl_pin_lines,
             '    }',
             '  }',
             '}',
@@ -887,6 +913,11 @@ def generate(
             if grid[r][c]:
                 v |= (1 << c)
         row_lits.append(f"    mem[{r}] = {cols}'h{v:0{row_hex_digits}x};")
+
+    lo_w = min(4, row_w)
+    n_lo = 1 << lo_w
+    hi_w = row_w - lo_w
+    n_hi = max(1, math.ceil(rows / n_lo))
 
     v_lines = [
         f'// GF180MCU {voltage} 1T NOR Mask-ROM macro ({len(words)} x {word_bits}b, {rows}x{cols} array, mux {col_mux}, RD=2)',
@@ -940,16 +971,47 @@ def generate(
         *([] if mux_w == 0 else [f'      col_q <= addr[{mux_w - 1}:0];']),
         '    end',
         '  end',
-        '  wire pre_b = !clk;',
-        '  wire eval_en = (!clk) && (!cen_q);',
+        '  wire pre_b;',
+        '  wire eval_en;',
         f'  wire [{rows - 1}:0] wl;',
         f'  wire [{cols - 1}:0] bl;',
+        '`ifdef SYNTHESIS',
+        '  // Active-only precharge/evaluate gating: PRE_B = !(clk || cen_q) = (!clk) && (!cen_q).',
+        '  // Glitch-free (clk==1 forces PRE_B=0 while cen_q transitions) and keeps idle banks at 0 dynamic power.',
+        '  wire pre_b_raw;',
+        '  gf180mcu_fd_sc_mcu7t5v0__nor2_4    u_pre_gate (.A1(clk), .A2(cen_q), .ZN(pre_b_raw));',
+        '  gf180mcu_fd_sc_mcu7t5v0__clkbuf_20 u_pre_drv  (.I(pre_b_raw), .Z(pre_b));',
+        '  gf180mcu_fd_sc_mcu7t5v0__clkbuf_20 u_ev_drv   (.I(pre_b_raw), .Z(eval_en));',
+        f'  wire [{n_lo - 1}:0] dec_lo;',
+        f'  wire [{n_hi - 1}:0] en_hi;',
+        '  genvar gl, gh, r;',
+        '  generate',
+        f'    for (gl = 0; gl < {n_lo}; gl = gl + 1) begin : g_lo',
+        f'      assign dec_lo[gl] = (row_q[{lo_w - 1}:0] == gl[{lo_w - 1}:0]);',
+        '    end',
+        f'    for (gh = 0; gh < {n_hi}; gh = gh + 1) begin : g_hi',
+        *(
+            ['      wire hi_dec = 1\'b1;'] if hi_w == 0
+            else [f'      wire hi_dec = (row_q[{row_w - 1}:{lo_w}] == gh[{hi_w - 1}:0]);']
+        ),
+        '      wire hi_en;',
+        '      gf180mcu_fd_sc_mcu7t5v0__and2_4 u_hi_and (.A1(eval_en), .A2(hi_dec), .Z(hi_en));',
+        '      gf180mcu_fd_sc_mcu7t5v0__buf_8  u_hi_buf (.I(hi_en), .Z(en_hi[gh]));',
+        '    end',
+        f'    for (r = 0; r < {rows}; r = r + 1) begin : g_dec',
+        f'      gf180mcu_fd_sc_mcu7t5v0__and2_4 u_wl_drv (.A1(en_hi[r >> {lo_w}]), .A2(dec_lo[r & {n_lo - 1}]), .Z(wl[r]));',
+        '    end',
+        '  endgenerate',
+        '`else',
+        '  assign pre_b = (!clk) && (!cen_q);',
+        '  assign eval_en = (!clk) && (!cen_q);',
         '  genvar r;',
         '  generate',
         f'    for (r = 0; r < {rows}; r = r + 1) begin : g_dec',
         '      assign wl[r] = eval_en && (row_q == r);',
         '    end',
         '  endgenerate',
+        '`endif',
         f'  {array_name} u_array (',
         '    .PRE_B(pre_b),',
         '    .WL(wl),',

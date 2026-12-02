@@ -718,4 +718,13 @@ with tempfile.TemporaryDirectory() as tmp:
         (od / 'in').write_text('\n'.join(' '.join(map(str, r)) for r in minps) + '\n')
         subprocess.run(['./obj/sim', '+in=in', '+out=out', '+seed=1', '+vec=16'], cwd=od, check=True, capture_output=True)
         assert (od / 'out').read_text() == mexp
+    # Verify boards/gf180_chip.py full-chip assembler (ROM banking, SRAM WEN packing, LibreLane configs)
+    from boards.gf180_chip import assemble as _gf180_assemble, plan_sram as _plan_sram
+    assert _plan_sram(780, 2)['count'] == 1 and _plan_sram(780, 2)['pack'] == 4
+    mpc = tdir / 'macro_test.pc'
+    mpc.write_text(macro_pc)
+    gdir = tdir / 'gf180_chip'
+    gs = _gf180_assemble(mpc, gdir, matrix=4, vector=1, voltage='5p0', clock_period=33.3)
+    assert gs['rom_banks'] >= 1 and gs['sram_macros'] >= 1 and 'top_floorplan' in gs
+    assert (gdir / 'top_librelane_config.json').exists()
 print('ok')
