@@ -310,20 +310,54 @@ def build_rom_banks(
                     f'        .q(q_b{bi})',
                     '    );',
                 ]
-            wrap_lines += [
-                f'    reg [{width - 1}:0] q_mux;',
-                '    always @* begin',
-                '        q_mux = q_b0;',
-                '        case (bank_q2)',
-            ]
-            for bi in range(n_banks):
-                wrap_lines.append(f"            {bb}'d{bi}: q_mux = q_b{bi};")
-            wrap_lines += [
-                '            default: q_mux = q_b0;',
-                '        endcase',
-                '    end',
-                '    assign q = q_mux;',
-            ]
+            if n_banks > 4:
+                # 2-level column-aligned mux (stride-3 matches 3-column shelf floorplan,
+                # cutting top-level vertical ROM bus congestion by ~3-4x).
+                n_grp = 3
+                for gi in range(n_grp):
+                    members = [bi for bi in range(n_banks) if bi % n_grp == gi]
+                    wrap_lines += [
+                        f'    reg [{width - 1}:0] q_grp{gi};',
+                        '    always @* begin',
+                        f'        q_grp{gi} = q_b{members[0]};',
+                        '        case (bank_q2)',
+                    ]
+                    for bi in members:
+                        wrap_lines.append(f"            {bb}'d{bi}: q_grp{gi} = q_b{bi};")
+                    wrap_lines += [
+                        f'            default: q_grp{gi} = q_b{members[0]};',
+                        '        endcase',
+                        '    end',
+                    ]
+                wrap_lines += [
+                    f'    reg [{width - 1}:0] q_mux;',
+                    '    always @* begin',
+                    '        q_mux = q_grp0;',
+                    '        case (bank_q2)',
+                ]
+                for bi in range(n_banks):
+                    wrap_lines.append(f"            {bb}'d{bi}: q_mux = q_grp{bi % n_grp};")
+                wrap_lines += [
+                    '            default: q_mux = q_grp0;',
+                    '        endcase',
+                    '    end',
+                    '    assign q = q_mux;',
+                ]
+            else:
+                wrap_lines += [
+                    f'    reg [{width - 1}:0] q_mux;',
+                    '    always @* begin',
+                    '        q_mux = q_b0;',
+                    '        case (bank_q2)',
+                ]
+                for bi in range(n_banks):
+                    wrap_lines.append(f"            {bb}'d{bi}: q_mux = q_b{bi};")
+                wrap_lines += [
+                    '            default: q_mux = q_b0;',
+                    '        endcase',
+                    '    end',
+                    '    assign q = q_mux;',
+                ]
         wrap_lines += ['endmodule', '']
 
     wrap_path = out_dir / 'permacast_gf180_roms.v'
@@ -390,8 +424,8 @@ def plan_top_floorplan(
     sram_plans: list[dict],
     die_w: float = 3040.0,
     die_h: float = 4250.0,
-    ch: float = 40.0,
-    margin: float = 30.0,
+    ch: float = 52.0,
+    margin: float = 16.0,
 ) -> dict:
     """Shelf-pack hardened ROM banks (top-left) + foundry SRAMs (right edge)
     inside the wafer.space 1x1 core (3,040 x 4,250 um = 12.92 mm^2)."""
@@ -585,16 +619,27 @@ def emit_librelane_configs(
         FP_SIZING='absolute',
         DIE_AREA=[0, 0, die_w, die_h],
         CORE_AREA=top_fp['core'],
-        PL_TARGET_DENSITY_PCT=45,
-        PL_MACRO_HALO=[8.0, 8.0],
+        PL_TARGET_DENSITY_PCT=40,
+        PL_MACRO_HALO=[6.0, 6.0],
+        PL_MAX_DISPLACEMENT_X=1500,
+        PL_MAX_DISPLACEMENT_Y=1500,
         PDN_CFG='/work/pdn_gf180.tcl',
-        PDN_VPITCH=120.0,
-        PDN_HPITCH=120.0,
+        PDN_VPITCH=112.0,
+        PDN_HPITCH=112.0,
         MACROS=macros,
         PDN_MACRO_CONNECTIONS=pdn_conns,
+        EXTRA_EXCLUDED_CELLS=[
+            'gf180mcu_fd_sc_mcu7t5v0__dlya_*',
+            'gf180mcu_fd_sc_mcu7t5v0__dlyb_*',
+            'gf180mcu_fd_sc_mcu7t5v0__dlyc_*',
+            'gf180mcu_fd_sc_mcu7t5v0__dlyd_*',
+        ],
+        PL_RESIZER_HOLD_SLACK_MARGIN=0.35,
+        GRT_RESIZER_HOLD_SLACK_MARGIN=0.35,
+        RUN_POST_GRT_RESIZER_TIMING=True,
         PRIMARY_GDSII_STREAMOUT_TOOL='klayout',
         RUN_MAGIC_STREAMOUT=False,
-        RUN_MAGIC_WRITE_LEF=False,
+        RUN_MAGIC_WRITE_LEF=True,
         RUN_LINTER=False,
         RUN_MAGIC_DRC=False,
         RUN_KLAYOUT_DRC=False,
@@ -675,9 +720,63 @@ def assemble(
     return summary
 
 
+def refine_bank_lef_m4(out_dir: Path, run_tag: str = 'hardened') -> None:
+    """Replace Magic's solid OBS Metal4 blanket in hardened ROM bank LEFs with
+    exact physical Metal4 obstructions extracted from each bank's GDSII via
+    klayout.db, opening ~96% of Metal4 vertical tracks over ROM arrays."""
+    import re
+    import klayout.db as db  # optional: available inside LibreLane container
+
+    for bdir in sorted((out_dir / 'roms').iterdir()):
+        if not bdir.is_dir():
+            continue
+        bname = bdir.name
+        gds_p = bdir / 'runs' / run_tag / 'final/gds' / f'{bname}.gds'
+        lef_p = bdir / 'runs' / run_tag / 'final/lef' / f'{bname}.lef'
+        if not (gds_p.exists() and lef_p.exists()):
+            continue
+        orig_p = lef_p.with_suffix('.lef.orig')
+        if not orig_p.exists():
+            orig_p.write_text(lef_p.read_text())
+        lef_txt = orig_p.read_text()
+
+        ly = db.Layout()
+        ly.read(str(gds_p))
+        top, dbu = ly.top_cell(), ly.dbu
+        reg_m4 = db.Region(top.begin_shapes_rec(ly.find_layer(46, 0)))
+        reg_m4.merge()
+        pin_m4 = db.Region()
+        cur_pin, in_m4 = None, False
+        for line in lef_txt.splitlines():
+            st = line.strip()
+            if st.startswith('PIN '):
+                cur_pin, in_m4 = st.split()[1], False
+            elif cur_pin and st == f'END {cur_pin}':
+                cur_pin, in_m4 = None, False
+            elif cur_pin and st.startswith('LAYER '):
+                in_m4 = st.startswith('LAYER Metal4')
+            elif cur_pin and in_m4 and st.startswith('RECT '):
+                _, x1, y1, x2, y2, *_ = st.split()
+                pin_m4.insert(db.Box(round(float(x1) / dbu), round(float(y1) / dbu),
+                                     round(float(x2) / dbu), round(float(y2) / dbu)))
+        pin_m4.merge()
+        obs_m4 = (reg_m4 - pin_m4).merged()
+        obs_rects = [
+            (sp.bbox().left * dbu, sp.bbox().bottom * dbu, sp.bbox().right * dbu, sp.bbox().top * dbu)
+            for poly in obs_m4.each()
+            for sp in (poly.decompose_trapezoids() if hasattr(poly, 'decompose_trapezoids') else [poly])
+        ]
+        obs_idx = lef_txt.index('  OBS\n')
+        m4_re = re.compile(r'[ \t]+LAYER Metal4 ;\n(?:[ \t]+RECT [^\n]+\n)+')
+        new_blk = '      LAYER Metal4 ;\n' + ''.join(
+            f'        RECT {x1:.3f} {y1:.3f} {x2:.3f} {y2:.3f} ;\n' for x1, y1, x2, y2 in obs_rects
+        )
+        lef_p.write_text(lef_txt[:obs_idx] + m4_re.sub(new_blk if obs_rects else '', lef_txt[obs_idx:], count=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description='Assemble a Permacast model for wafer.space GF180MCU')
-    ap.add_argument('model', type=Path, help='Input .pc model file')
+    ap.add_argument('model', type=Path, nargs='?', help='Input .pc model file')
     ap.add_argument('-o', '--out', type=Path, required=True, help='Output build directory')
     ap.add_argument('--matrix', type=int, default=64, help='Matrix MAC lanes (default: 64)')
     ap.add_argument('--vector', type=int, default=1, help='Vector lanes (default: 1)')
@@ -686,7 +785,14 @@ def main() -> None:
     ap.add_argument('--clock-period', type=float, default=33.3, help='Target clock period in ns (default: 33.3 = 30 MHz)')
     ap.add_argument('--divide', type=int, default=None, help='UART clock divider (default: 115200 baud at clock-period)')
     ap.add_argument('--no-librelane', action='store_true', help='Skip LibreLane hierarchical config emission')
+    ap.add_argument('--refine-m4-obs', action='store_true', help='Refine hardened ROM bank LEF OBS Metal4 from GDS (requires klayout.db)')
     args = ap.parse_args()
+    if args.refine_m4_obs:
+        refine_bank_lef_m4(args.out)
+        print(f'Refined OBS Metal4 in hardened ROM bank LEFs under {args.out / "roms"}')
+        return
+    if args.model is None:
+        ap.error('model is required unless --refine-m4-obs is passed')
     s = assemble(args.model, args.out, matrix=args.matrix, vector=args.vector,
                  voltage=args.voltage, max_bank_bits=args.max_bank_bits,
                  clock_period=args.clock_period, divide=args.divide,

@@ -19,7 +19,7 @@ Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
 compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
 
 - **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**.
-- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `68.7%` util, `1.84 mW`, `236 nJ/move`)**.
+- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and physically laid out as a full **4.17 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, 13× 1T NOR mask-ROM + 6× foundry SRAM, `30.6 MHz`, `283 mW`, `235 µJ/move`, bit-exact UART GL-sim)**.
 - **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**.
 
 See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, and 130 nm ASIC measurements.
@@ -42,7 +42,7 @@ short program of integer operations.
 | [tb.v](tb.v) | The testbench that runs a compiled model in a simulator |
 | [chip.v](chip.v) | The chip: a compiled model behind a serial port |
 | [chip_tb.v](chip_tb.v) | The testbench that talks to the chip through its serial port |
-| [boards](boards) | FPGA/ASIC wrappers (Tang Mega 138K, Kintex-7, Tiny Tapeout SG13G2) and [gf180_rom.py](boards/gf180_rom.py) 1T mask-ROM generator |
+| [boards](boards) | FPGA/ASIC wrappers (Tang Mega 138K, Kintex-7, Tiny Tapeout SG13G2), [gf180_rom.py](boards/gf180_rom.py) 1T mask-ROM generator, and [gf180_chip.py](boards/gf180_chip.py) full-chip `wafer.space` assembler |
 | [demos](demos) | Driving road-overlay MP4 and interactive/Stockfish chess demos (CPU or live FPGA) |
 | [host.py](host.py) | Lets a chip on a serial port write, and checks every byte |
 | [test.py](test.py) | Tests everything against the reference |
@@ -125,12 +125,15 @@ UART), though neither has been tried on physical hardware yet.
 
 For standard-cell ASICs (Tiny Tapeout IHP SG13G2 130 nm), compile with `--tiny`
 and wrap with [boards/tt-ihp.v](boards/tt-ihp.v). For megabit `wafer.space`
-GF180MCU chips, [boards/gf180_rom.py](boards/gf180_rom.py) turns any compiled
-`.hex` weight bank directly into a 1T diffusion-programmed NOR mask-ROM macro
-(GDSII, SPICE, LEF, Liberty, and Verilog):
+GF180MCU chips, [boards/gf180_rom.py](boards/gf180_rom.py) compiles `.hex`
+weight banks into 1T diffusion-programmed NOR mask-ROM macros (GDSII, SPICE,
+LEF, BSIM3-calibrated Liberty, and Verilog), and [boards/gf180_chip.py](boards/gf180_chip.py)
+assembles any `--macros` model with foundry `gf180mcu_fd_ip_sram` macros and
+hierarchical LibreLane 3.0.17 configs for a `12.92 mm²` `wafer.space` 1×1 slot:
 
     python compile.py models/chess-tiny-16k.pc out 1 1 --tiny
     python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0
+    python boards/gf180_chip.py models/chess-gf180.pc -o out/gf180 --matrix 64 --vector 1 --voltage 5p0
 
 ## Demos
 

@@ -148,6 +148,35 @@ here matches [ref.py](ref.py) bit for bit.
 | Full `chess-gf180` (all ROMs) | **3.3V / 5.0V** | 10 banks (≤512 Kb) | 4,124,000 | **2.63 / 5.68 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.4% / 43.9% of die** | `≤1.88 / ≤3.55 ns` (`tt`) · `≤4.4 / ≤10.2 ns` (`ss` pre90) |
 | Full `driving-gf180-v5` (all ROMs) | **3.3V / 5.0V** | 12 banks (≤512 Kb) | 4,092,000 | **2.61 / 5.64 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.2% / 43.6% of die** | `≤2.18 / ≤4.06 ns` (`tt`) · `≤5.1 / ≤11.7 ns` (`ss` pre90) |
 
+### Full-Chip `wafer.space` 1×1 GF180MCU Layout (`chess-gf180`, 180 nm 5.0V)
+
+![Permacast chess-gf180 GF180MCU 12.92 mm² die shot](boards/chess-gf180-die.png)
+
+- **Full-chip hierarchical GDSII (`boards/gf180_chip.py` + LibreLane 3.0.17 `gf180mcuD`):** Assembled `chess-gf180` (`64 × 1`, `compile.py --macros` with fused `V=1` store-engine `argmax` eliminating the `34.0 Kb` logit RAM) into **13 custom 5.0V 1T NOR mask-ROM macros** (`4,174,272` bits: 10 × 384 Kb `rom_mat_b0..b9`, `rom_mat_b10`, `rom_ep_add`, `rom_ep_mul`, with glitch-free active-only `PRE_B = !(clk || cen_q)` gating) + **6 official foundry `gf180mcu_fd_ip_sram__sram256x8m8wm1` macros** (with `WEN[7:0]` 4-way sub-word packing on the `780 × 2`-bit board buffer) + **64-lane MAC compute core + 115200-baud UART (`DIVIDE = 261`)** inside the exact `wafer.space` 1×1 usable core (`3,040 × 4,250 µm = 12.920 mm²`).
+- **Physical layout & routing:** Hardened all 13 ROM banks (`Metal1–Metal4`, `Metal5` open overhead, GDS-exact `OBS Metal4` leaving `95.9–96.5%` of `Metal4` vertical tracks open over the arrays) and placed + routed `gf180_wafer_top` (`93,217` top-level stdcells + `19` macros = **`12.920 mm²`**; `9.317 mm²` hardened macros [`8.434 mm²` ROM banks from `5.751 mm²` raw arrays + `0.883 mm²` 6× foundry SRAMs] + `1.047 mm²` top-level stdcell core @ **`30.4%` util**; `5.358 m` total wirelength; **`0` TrDRC, `0` OpenROAD antenna, `0` PDN violations, `0.01%` VDD / `0.02%` VSS worst-case IR drop**).
+- **Post-layout RC-extracted multi-corner STA (all 9 PVT + RC corners):**
+  - **Hold (register-to-register):** **0 violations across all 9 corners** (`+0.171 ns` worst-case `max_ff_n40C_5v50`, `+0.566 ns` `nom_tt_025C_5v00`, `+1.005 ns` `max_ss_125C_4v50`).
+  - **Setup Fmax (`24,886` ticks/move):** **`30.6 MHz`** `nom_tt_025C_5v00` (`+0.60 ns` @ 30 MHz → **`1,205 moves/s`**, `0.83 ms/move`), **`47.1 MHz`** `nom_ff_n40C_5v50`, **`17.3 MHz`** `nom_ss_125C_4v50` / **`15.9 MHz`** `max_ss_125C_4v50` (`638–695 moves/s` even at worst-case 125°C / 4.5V slow silicon).
+- **Verification (DRC, LVS, & Post-Layout Gate-Level UART Simulation):**
+  - **Official KLayout DRC (`gf180mcu.drc`, 666 MB GDSII, `2.14M` COMP, `8.70M` contacts, `5.06M` M1, `48,138` Via4):** **0 FEOL, 0 Metal1–5 width/spacing, 0 Via1–5 (`V4.1 = 0` after 112 µm PDN pitch snap), 0 offgrid, 0 connectivity/latchup, and 0 top-level antenna errors.** *(Honest pre-tapeout remaining items: `30` internal `ANT.16_ii_ANT.3` flags on 1 single net `dec_lo[13]` × 10 banks inside `rom_mat_b0..b9` — fixable by adding 1 antenna diode on `dec_lo[13]` before reticle freeze — plus standard pre-fill chip density flags `DCF.1a`/`M1.4..M5.4`/`MT.3` handled by shuttle dummy metal/comp fill.)*
+  - **LVS:** Every 1T NOR ROM array passed **100% transistor-for-transistor KLayout LVS (`gf180mcu.lvs`)**; foundry SRAMs are foundry-verified; top-level has **0 disconnected pins / 0 PDN shorts or opens**.
+  - **Post-layout gate-level simulation:** All 13 hardened ROM bank `.nl.v` netlists verified 100% bit-exact individually (`2,049–5,441` reads each), and the complete **30-file full-chip post-layout gate-level netlist** (`gf180_wafer_top.nl.v` + all 13 bank `.nl.v` + 6× `sram256x8m8wm1` + `gf180mcu_fd_sc_mcu7t5v0.v`) simulated from randomized FF power-up states over real 115200-baud 8N1 UART (`DIVIDE = 261`) matched **[ref.py](ref.py) 100% bit-for-bit on 3/3 held-out Lichess chess positions** (`a4c3`, `f3d1`, `b4a3`).
+- **Activity-exact 5.0V power & energy (`nom_tt_025C_5v00` @ 30 MHz, `24,886` ticks/move):** Combining post-PnR RCX OpenSTA (`106.5 mW` compute core + UART + CTS, `15.1 µW` leakage → `88.34 µJ/move`), exact per-move BSIM3 ROM reads (`2,048` reads × 10 `mat` banks + `496` `b10` + `5,440` `ep_mul` + `5,440` `ep_add` → `45.59 µJ/move` arrays + `66.88 µJ/move` bank periphery), and official PDK Liberty SRAM access energies (`27,122` reads @ `841.2 pJ` + `12,112` writes @ `939.6 pJ` → `34.20 µJ/move`) yields **`283.3 mW`** total (`2.2 W/cm²`, zero heatsink) and **`235.0 µJ/move`** (**`4,255 moves/J`**):
+  - Beats **1-core Intel i7-12700KF (`382.0 µJ/move`) by `1.63×`** and **1-stream RTX 3090 (`4,330 µJ/move`) by `18.4×`**—on a 20-year-old 180 nm 5.0V open node with zero external memory!
+  - *Honest limitation:* Trails **1,024-stream batched 8 nm RTX 3090 Tensor Cores (`52.5 µJ/move`) by `4.48×`**, purely because 5.0V pays a `(5.0/1.0)² = 25×` `CV²` voltage penalty compared to modern 1V silicon.
+- **Transparent `wafer.space` 1×1 shuttle budget & pre-tapeout checklist:**
+  - **Shuttle slot:** `wafer.space` GF180MCU 1×1 (`3.932 × 5.122 mm` full die, 72-pad / 56-I/O default padframe, `12.92 mm²` usable core) — **`$7,000` early-bird / `$7,500` standard** for **1,000 bare dies** (`$7.00–$7.50 / die`). Optional QFN-64 packaging + bring-up breakout PCB adds ~$1,500–$3,000 for a small batch.
+  - **Remaining steps before GDS freeze:** (1) drop `gf180_wafer_top` into the official `wafer.space` 72-pad ring (`gf180mcu_fd_io`), (2) add 1 diode on internal `dec_lo[13]` inside `rom_mat_b0..b9` to clear the 30 `ANT.16_ii_ANT.3` flags, (3) run shuttle dummy comp/metal fill and final reticle-level KLayout DRC + hierarchical LVS signoff.
+
+| Metric | `chess-gf180` (`wafer.space` 1×1, 5.0V) | vs. 1-core i7-12700KF | vs. 1-stream RTX 3090 | vs. 1,024-stream RTX 3090 |
+| --- | --- | --- | --- | --- |
+| **Die / Macro / StdCell Area** | `12.92 mm²` (`9.32` macro + `1.05` stdcell, `30.4%` util) | — | — | — |
+| **Weights / Activation Memory** | `4.17 Mbit` 1T NOR ROM (13 banks) + `12 Kbit` SRAM (6× `256×8`) | zero external RAM/flash | zero external RAM/flash | zero external RAM/flash |
+| **Fmax (`nom_tt` / `nom_ss` / `nom_ff`)** | **`30.6` / `17.3` / `47.1 MHz`** (`0` r2r hold viols, all 9 corners) | — | — | — |
+| **Throughput @ 30 MHz (`nom_tt`)** | **`1,205 moves/s`** (`0.83 ms/move`) | `0.013×` (`91,051`) | `0.030×` (`40,452`) | `0.00018×` (`6.66M`) |
+| **Power / Energy per Move** | **`283.3 mW` · `235.0 µJ/move` (`4,255 moves/J`)** | **`1.63×` better** (`382 µJ`) | **`18.4×` better** (`4,330 µJ`) | `0.22×` (`52.5 µJ`, 5.0V `V²` tax) |
+| **Verification** | `0` FEOL/BEOL/Via/Offgrid DRC · 1T ROM LVS · **3/3 UART GL-sim ✅** | bit-exact vs. `ref.py` | bit-exact vs. `ref.py` | bit-exact vs. `ref.py` |
+
 ## Energy Baselines (Watts & Joules/step)
 
 Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
