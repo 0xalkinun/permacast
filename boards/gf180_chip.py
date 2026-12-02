@@ -314,9 +314,9 @@ def build_rom_banks(
                     '    );',
                 ]
             if n_banks > 4:
-                # 2-level column-aligned mux (stride-3 matches 3-column shelf floorplan,
-                # cutting top-level vertical ROM bus congestion by ~3-4x).
-                n_grp = 3
+                # 2-level column-aligned mux (stride-2 matches 2-column 768 Kb shelf,
+                # stride-3 matches 3-column 384 Kb shelf; avoids diagonal bus crossings).
+                n_grp = 2 if n_banks <= 6 else 3
                 for gi in range(n_grp):
                     members = [bi for bi in range(n_banks) if bi % n_grp == gi]
                     wrap_lines += [
