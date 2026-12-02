@@ -571,6 +571,11 @@ def emit_librelane_configs(
     (out_dir / 'pdn_gf180.tcl').write_text(PDN_GF180_TCL)
     (out_dir / 'rtl' / 'chip.v').write_text((ROOT / 'chip.v').read_text())
 
+    scl_lib = {
+        '*_tt_025C_5v00': ['/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib'],
+        '*_ss_125C_4v50': ['/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ss_125C_4v50.lib'],
+        '*_ff_n40C_5v50': ['/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ff_n40C_5v50.lib'],
+    }
     bank_cfgs: list[str] = []
     for b in summary['banks']:
         bname = b['macro']
@@ -582,6 +587,8 @@ def emit_librelane_configs(
         cfg = dict(
             DESIGN_NAME=bname,
             VERILOG_FILES=[f'{wdir}/{bname}.v'],
+            DEFAULT_CORNER='nom_tt_025C_5v00',
+            LIB=scl_lib,
             CLOCK_PORT='clk',
             CLOCK_PERIOD=clock_period,
             DESIGN_IS_CORE=False,
@@ -677,6 +684,8 @@ def emit_librelane_configs(
             '/work/permacast_gf180_srams.v',
             '/work/gf180_wafer_top.v',
         ],
+        DEFAULT_CORNER='nom_tt_025C_5v00',
+        LIB=scl_lib,
         CLOCK_PORT='clk',
         CLOCK_PERIOD=clock_period,
         DESIGN_IS_CORE=True,
