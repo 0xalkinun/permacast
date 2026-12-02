@@ -286,26 +286,47 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     code = fused_code
 
     # At V == 1 (when not already using --tiny's 1x1 stream_argmax), fuse any
-    # matmul[_ep] -> argmax tail directly into the store engine so large logit
-    # buffers (e.g., 1,858 chess move logits) never allocate RAM.
-    mat_am, mat_am_y = {}, {}
+    # matmul[_ep] -> [add(take(const, rand))] -> argmax tail directly into the
+    # store engine so large logit/sampling buffers never allocate RAM.
+    mat_am, mat_am_y, mat_am_gumbel = {}, {}, None
     if V == 1 and stream is None:
+        code_idx = {cy: (idx_c, cop, cargs) for idx_c, (cy, cop, cargs) in enumerate(code)}
         am_by_src = {}
         for idx_c, (cy, cop, cargs) in enumerate(code):
-            if cop == 'argmax' and size[cargs[0]] > 1 and c_uses.get(cargs[0], 0) == 1:
-                am_by_src[cargs[0]] = (idx_c, cy)
+            if cop != 'argmax' or size[cargs[0]] <= 1 or c_uses.get(cargs[0], 0) != 1:
+                continue
+            src = cargs[0]
+            if src in code_idx and code_idx[src][1] == 'matmul':
+                am_by_src[src] = (idx_c, cy, None, set())
+            elif src in code_idx and code_idx[src][1] == 'add' and len(active_rand) == 1 and mat_am_gumbel is None:
+                add_idx, _, (a0, a1) = code_idx[src]
+                for y_cand, n_cand in ((a0, a1), (a1, a0)):
+                    if (y_cand in code_idx and code_idx[y_cand][1] == 'matmul' and c_uses.get(y_cand, 0) == 1
+                            and n_cand in code_idx and code_idx[n_cand][1] == 'take' and c_uses.get(n_cand, 0) == 1):
+                        tk_idx, _, (tbl, rn) = code_idx[n_cand]
+                        if (tbl in m.const and rn in active_rand and c_uses.get(rn, 0) == 1
+                                and size[rn] == size[src]):
+                            am_by_src[y_cand] = (idx_c, cy, (rn, active_rand[rn][1], tbl, bits(*m.range[src])), {add_idx, tk_idx})
+                            break
         drop_am = set()
         new_code = []
         for idx_c, (cy, cop, cargs) in enumerate(code):
             if idx_c in drop_am:
                 continue
             if cop == 'matmul' and cy in am_by_src:
-                am_idx, choice = am_by_src[cy]
+                am_idx, choice, ginfo, extra_drop = am_by_src[cy]
+                if ginfo is not None and len(am_by_src) > 1:
+                    new_code.append((cy, cop, cargs))
+                    continue
                 mat_am[choice] = size[cy]
                 mat_am_y[choice] = cy
                 if cy in mat_ep:
                     mat_ep[choice] = mat_ep.pop(cy)
+                if ginfo is not None:
+                    mat_am_gumbel = ginfo
+                    active_rand.pop(ginfo[0])
                 drop_am.add(am_idx)
+                drop_am |= extra_drop
                 new_code.append((choice, 'matmul', cargs))
             else:
                 new_code.append((cy, cop, cargs))
@@ -886,7 +907,7 @@ def compile(m, matrix=1, vector=None, unroll=1, tiny=False, macros=False):
     A_N = index(max(list(rb_depth.values()) + list(cb_depth.values()) + [1]))
     TW = max([TA, width[m.output]] + ([width[stream['mat_x']]] if stream is not None else []))
     D_BITS = index(max(o[7] for o in ops) + 1)
-    has_rand = bool(active_rand) or bool(stream and stream['rand'])
+    has_rand = bool(active_rand) or bool(stream and stream['rand']) or bool(mat_am_gumbel)
     has_argmax = any(kind == 'argmax' for kind, _, _ in active)
     has_mat_am = bool(mat_am)
     need_i4 = U > 1 or (stream is not None and RD == 2)
@@ -1696,7 +1717,7 @@ endmodule'''
     am_decls, am_zero_parts, am_put_parts, am_e1_parts, am_block = [], [], [], [], ''
     if has_mat_am:
         two_st_am = (ep_pipe == 2)
-        am_val_w = EW if has_ep else A
+        am_val_w = max(EW if has_ep else A, mat_am_gumbel[3] if mat_am_gumbel else 1)
         am_decls.append('    reg op_ep_am, ep_am' + (', e1_am;' if two_st_am else ';'))
         am_decls.append(f'    reg [{O_N - 1}:0] op_am_n, ep_am_n' + (', e1_am_n;' if two_st_am else ';'))
         if has_multi_rbank:
@@ -1713,6 +1734,14 @@ endmodule'''
         am_idx_e = 'e1_oa' if two_st_am else 'oa'
         am_lim_e = 'e1_am_n' if two_st_am else 'ep_am_n'
         am_val_e = f'$signed(e2_out[{EW - 1}:0])' if has_ep else f'$signed(outs_w[{A - 1}:0])'
+        if mat_am_gumbel is not None:
+            _, g_rb, g_tbl, _ = mat_am_gumbel
+            if g_tbl not in emitted_roms:
+                memories.append(rom_func(g_tbl, m.const[g_tbl].reshape(-1, 1), width[g_tbl]))
+                emitted_roms.add(g_tbl)
+            ti = min(g_rb, index(size[g_tbl]))
+            am_val_e = f'({am_val_e} + $signed(rom_{g_tbl}(g1[31:{32 - ti}])))'
+            stream_g_update = '        if (am_ok) g <= g1;\n'
         am_block = (
             f'    // Fused store-engine argmax (zero length-N logit buffer RAM).\n'
             f'    reg signed [{am_val_w - 1}:0] am_best;\n'

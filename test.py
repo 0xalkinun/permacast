@@ -740,4 +740,23 @@ with tempfile.TemporaryDirectory() as tmp:
     (gdir / 'in').write_text('\n'.join(' '.join(map(str, r)) for r in minps) + '\n')
     subprocess.run(['./obj/sim', '+in=in', '+out=out', '+seed=1', '+vec=16'], cwd=gdir, check=True, capture_output=True)
     assert (gdir / 'out').read_text() == mexp
+    # Verify V=1 fused Gumbel-sampling argmax in --macros mode bit-exact vs ref.py at non-zero seed
+    gumb = mrng.integers(-120, 121, size=(16,))
+    gumb_pc = macro_pc.replace(
+        'argmax choice y',
+        '\n'.join(fmt_c('GUMBEL', gumb)) + '\nrand roll 19 4\ntake noise GUMBEL roll\nadd noisy y noise\nargmax choice noisy',
+    )
+    gm = Model(gumb_pc, seed=42)
+    gexp = '\n'.join(str(int(gm.step(x).item())) for x in minps) + '\n'
+    g2dir = tdir / 'm_gumbel'
+    g2dir.mkdir()
+    gfiles = _compile(gm, 4, 1, 1, macros=True)
+    for fn, txt in gfiles.items():
+        (g2dir / fn).write_text(txt)
+    subprocess.run(['verilator', '--binary', '-Wno-WIDTH', '-j', '0', '-MAKEFLAGS', 'OPT_FAST=-O0 OPT_GLOBAL=-O0',
+                    '--top', 'tb', str(ROOT / 'tb.v'), 'permacast.v', 'permacast_macros.v', '--Mdir', 'obj', '-o', 'sim'],
+                   cwd=g2dir, check=True, capture_output=True)
+    (g2dir / 'in').write_text('\n'.join(' '.join(map(str, r)) for r in minps) + '\n')
+    subprocess.run(['./obj/sim', '+in=in', '+out=out', '+seed=42', '+vec=16'], cwd=g2dir, check=True, capture_output=True)
+    assert (g2dir / 'out').read_text() == gexp
 print('ok')
