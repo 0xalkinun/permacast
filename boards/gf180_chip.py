@@ -408,8 +408,9 @@ def plan_bank_floorplan(meta: dict) -> dict:
     rows = meta['rows']
     wbits = meta['word_bits']
     left_w = float(math.ceil(max(85.0, min(115.0, 58.0 + rows * 0.102)) / 5.0) * 5)
-    # Account for output-register/mux stdcell area (~360 um^2 per output bit) along bottom strip
-    min_bot_for_w = (wbits * 360.0) / max(aw, 120.0)
+    # Account for output-register/mux (+ sym decoder) stdcell area along bottom strip
+    area_per_bit = 560.0 if meta.get('sym_bits') else 360.0
+    min_bot_for_w = (wbits * area_per_bit) / max(aw, 120.0)
     bot_h = float(math.ceil(max(85.0, 62.0 + wbits * 0.355, min_bot_for_w) / 5.0) * 5)
     die_w = float(math.ceil((left_w + aw + 14.0) / 10.0) * 10)
     die_h = float(math.ceil((bot_h + ah + 14.0) / 10.0) * 10)
@@ -617,6 +618,7 @@ def emit_librelane_configs(
             PDN_MACRO_CONNECTIONS=['u_array VDD VSS VDD VSS'],
             PRIMARY_GDSII_STREAMOUT_TOOL='klayout',
             RUN_MAGIC_STREAMOUT=False,
+            RUN_MAGIC_WRITE_LEF=False,
             RUN_LINTER=False,
             RUN_MAGIC_DRC=False,
             RUN_KLAYOUT_DRC=False,
@@ -712,7 +714,7 @@ def emit_librelane_configs(
         RUN_POST_GRT_RESIZER_TIMING=True,
         PRIMARY_GDSII_STREAMOUT_TOOL='klayout',
         RUN_MAGIC_STREAMOUT=False,
-        RUN_MAGIC_WRITE_LEF=True,
+        RUN_MAGIC_WRITE_LEF=False,
         RUN_LINTER=False,
         RUN_MAGIC_DRC=False,
         RUN_KLAYOUT_DRC=False,
