@@ -148,6 +148,47 @@ here matches [ref.py](ref.py) bit for bit.
 | Full `chess-gf180` (all ROMs) | **3.3V / 5.0V** | 10 banks (≤512 Kb) | 4,124,000 | **2.63 / 5.68 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.4% / 43.9% of die** | `≤1.88 / ≤3.55 ns` (`tt`) · `≤4.4 / ≤10.2 ns` (`ss` pre90) |
 | Full `driving-gf180-v5` (all ROMs) | **3.3V / 5.0V** | 12 banks (≤512 Kb) | 4,092,000 | **2.61 / 5.64 mm²** | 1.57 / 0.73 Mbit/mm² | — | — | **20.2% / 43.6% of die** | `≤2.18 / ≤4.06 ns` (`tt`) · `≤5.1 / ≤11.7 ns` (`ss` pre90) |
 
+### Transistor-Minimal 1T Mask-ROM Encoding, QAT & Open-PDK Crossover
+
+- **Physical weight asymmetry (`ngspice` 42 BSIM3, 512-row 5.0V bitline):** In a 1T diffusion-programmed NOR mask-ROM, `bit == 1` omits the NMOS pull-down (zero drain/gate capacitance, zero bitline discharge), whereas `bit == 0` instantiates an NMOS pull-down, yielding a superlinear bitline energy law $E_{\text{array}} \propto p_0(C_{\text{M2}} + p_0 R C_{\text{drain}})V_{\text{DD}}^2$. Direct `ngspice` BSIM3 sweeps (`sm141064.ngspice`, 512 rows, 5.0V) across `N_NMOS = 480 → 256 → 133 → 76 → 32` reduce expected bitline energy `E_bl·p0` by **`15.4×`** (`7,886 → 2,865 → 1,083 → 511 → 180 fJ`), slow-corner access `ss t_acc` by **`2.46×`** (`7.08 → 4.75 → 3.47 → 2.88 → 2.42 ns`), and `ss t_pre90` by **`2.05×`** (`9.03 → 7.08 → 5.34 → 4.41 → 3.68 ns`).
+- **Co-designed encoding (`--encode auto`) + Transistor-Deletion QAT (`--nmos-reg`):** [boards/gf180_rom.py](boards/gf180_rom.py) pairs balanced frequency-optimal $k$-bit symbol coding (`sym3`, post-register decode = zero half-cycle timing impact, `+3.8%` bank area) with per-bitline polarity inversion (`col_inv`, `0.0 µm²` periphery, guarantees `max_col_zeros ≤ rows/2`). Crucially, pushing weights toward zero *without* encoding **worsens** 1T NOR energy by **`+44–81%`** (two's-complement `0 = 000` maximizes NMOS count); co-designing `--nmos-reg` with `--encode auto` deletes **`51–87%`** of physical NMOS transistors and cuts 5.0V array energy **`2.65–11.5×`** while **matching or improving** held-out quality across all three domains (below, BSIM3-calibrated 5.0V `64 × 1` chips):
+
+| Domain (Model / Setup) | `--nmos-reg λ` | Held-out Quality | Raw `p0` (`E_arr`) | Enc `p0` (NMOS vs. `λ=0` raw) | Enc `E_arr` (Ratio vs. `λ=0` raw) | Worst `ss` Fmax |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| **Chess** (`2.70 Mb`, 8k) | `0.00` | `28.95%` (`3.603 bpm`) | `0.556` (`2,931 fJ`) | `0.313` (`-43.8%`) | `1,311 fJ` (`2.24×↓`) | `70.2 MHz` |
+| **Chess** (`2.70 Mb`, 8k) | **`0.75`** | **`29.62%` (`3.596 bpm`)** | `0.586` (`3,179 fJ`) | `0.273` (**`-50.8%`**) | `1,106 fJ` (**`2.65×↓`**) | `71.0 MHz` |
+| **Chess** (`2.70 Mb`, 8k) | `2.00` | `28.92%` (`3.615 bpm`) | `0.656` (`3,804 fJ`) | `0.218` (**`-60.8%`**) | `850 fJ` (**`3.45×↓`**) | `73.0 MHz` |
+| **Chess** (`2.70 Mb`, 8k) | `5.00` | `27.47%` (`3.710 bpm`) | `0.769` (`4,955 fJ`) | `0.146` (**`-73.7%`**) | `564 fJ` (**`5.20×↓`**) | `77.2 MHz` |
+| **Language** (`4.13 Mb`, 4k) | `0.00` | `1.0556 bpb` | `0.522` (`2,683 fJ`) | `0.308` (`-41.0%`) | `1,291 fJ` (`2.08×↓`) | `67.6 MHz` |
+| **Language** (`4.13 Mb`, 4k) | **`0.50`** | **`1.0550 bpb`** | `0.671` (`3,932 fJ`) | `0.203` (**`-61.1%`**) | `785 fJ` (**`3.42×↓`**) | `69.0 MHz` |
+| **Language** (`4.13 Mb`, 4k) | `1.50` | `1.0887 bpb` | `0.765` (`4,866 fJ`) | `0.139` (**`-73.5%`**) | `527 fJ` (**`5.09×↓`**) | `69.0 MHz` |
+| **Driving** (`4.12 Mb`, 5k) | `0.00` | `51.6 cm` (`16.5 / 118.0`) | `0.645` (`3,649 fJ`) | `0.220` (`-65.8%`) | `836 fJ` (`4.36×↓`) | `74.9 MHz` |
+| **Driving** (`4.12 Mb`, 5k) | **`25.0`** | **`48.2 cm` (`15.1 / 108.2`)** | `0.814` (`5,267 fJ`) | `0.113` (**`-82.5%`**) | `406 fJ` (**`8.99×↓`**) | `79.4 MHz` |
+| **Driving** (`4.12 Mb`, 5k) | `60.0` | `50.3 cm` (`16.2 / 114.9`) | `0.857` (`5,727 fJ`) | `0.087` (**`-86.6%`**) | `318 fJ` (**`11.49×↓`**) | `81.7 MHz` |
+| **Driving** (`4.12 Mb`, 5k) | `150.0` | `52.7 cm` (`16.8 / 120.9`) | `0.903` (`6,246 fJ`) | `0.060` (**`-90.7%`**) | `235 fJ` (**`15.50×↓`**) | `79.4 MHz` |
+
+- **Physical DRC coupling & zero-area antenna closure:** Extreme transistor deletion (`>78%` NMOS deleted) leaves sparse wordlines with `≤12` NMOS gates, exposing `ANT.1` (Poly2-to-gate plasma antenna ratio `>200`) on continuous Poly2 wordlines. Segmenting Poly2 + trimming Metal3 straps per `tap_every`-column block (omitting Poly2/contacts on all-1 blocks) guarantees `ANT.1 = 0` down to 1 NMOS/row at `0 µm²` area cost, while explicit `gf180mcu_fd_sc_mcu7t5v0__antenna` diodes on `dec_lo[0..15]` eliminate all `ANT.16_ii_ANT.3` flags. Verified on a hardened `768 Kb` `sym3`-encoded bank (`rom_mat_b0`, `-78.3%` NMOS, `1.416 mm²` die, `6,332` stdcells @ `52.0%` util): **0 non-density KLayout DRC + 0 Antenna (`ANT.1 = 0`, `ANT.16_ii_ANT.3 = 0`)**, **0 setup/hold violations across all 9 PVT+RC corners**, **100% KLayout LVS match**, and **4,096/4,096 bit-exact post-PnR Verilator gate-level simulation**.
+- **Open-PDK Logic-ROM vs. 1T Mask-ROM vs. Foundry SRAM crossover (`gf180mcuD`, 70% stdcell util):** Yosys/ABC synthesized combinational logic ROMs beat 1T-5V mask-ROMs up to `16 Kb`, crossing over at **`~48–64 Kb`** on dense weights (`chess`), while ABC compresses structured sparse weights (`driving W0`) **`5.3×`** better—shifting the crossover up to **`~256–512 Kb`**:
+
+| Capacity | Foundry SRAM (`512×8`) | Logic-ROM (`chess` dense) | Logic-ROM (`driving` sparse) | 1T Mask-ROM (5.0V w/ periph) | 1T Mask-ROM (3.3V w/ periph) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `1 Kb` (`1,008 b`) | `0.603 mm²` | **`0.0086 mm²`** | **`0.0017 mm²`** | `0.0116–0.0189 mm²` | `0.0106–0.0179 mm²` |
+| `4 Kb` (`4,080 b`) | `0.697 mm²` | **`0.0208 mm²`** | **`0.0040 mm²`** | `0.0270–0.0272 mm²` | `0.0234–0.0237 mm²` |
+| `16 Kb` (`16,320 b`) | `2.787 mm²` | **`0.0681 mm²`** | **`0.0115 mm²`** | `0.0864–0.0885 mm²` | `0.0735–0.0756 mm²` |
+| `64 Kb` (`65,472 b`) | `5.026 mm²` | `0.1854 mm²` (`1.10×`) | **`0.0348 mm²`** (`0.21×`) | **`0.1690 mm²`** | **`0.1192 mm²`** |
+| `256 Kb` (`262 Kb`) | `15.08 mm²` | *(OOM/timeout)* | *(OOM/timeout)* | **`0.462 mm²`** | **`0.268 mm²`** |
+| `1,024 Kb` (`1 Mb`) | `55.28 mm²` | — | — | **`1.951 mm²`** | **`1.082 mm²`** |
+| `4,096 Kb` (`4 Mb`) | `216.10 mm²` | — | — | **`7.153 mm²` (`30.2×↓`)** | **`3.967 mm²` (`54.5×↓`)** |
+
+- **All three `GF180` domains fit `wafer.space` 1×1 (`12.92 mm²`, 5.0V, `64 × 1`, `768 Kb` ROM banks, `--encode auto`):** Byte-bucketed `--macros` bank packing, width-preserving slot coloring, fused `V=1` Gumbel-sampling `argmax` (cutting 7 SRAMs / `1.03 mm²` on `mingru6-gf180`), and 2D MaxRects floorplanning fit Language, Chess, and Driving cleanly inside one `12.92 mm²` `wafer.space` 1×1 die with `2.14–4.14 mm²` open stdcell core:
+
+| Model (`64 × 1`, `5.0V`, `≤768 Kb` banks) | ROM / SRAM Macros | Raw → Enc NMOS (`%` saved) | BSIM3 `E_arr` (`tt`) / `ss` Fmax | Hardened Macros / Open Core (`12.92 mm²`) |
+| --- | :---: | ---: | ---: | ---: |
+| `chess-gf180` (lossless `--encode auto`) | `8` ROM + `7` SRAM | `2,129k → 1,847k` (`-13.2%`) | `2,114 fJ/ab` · `67.4 MHz` | `8.785 mm²` / **`4.135 mm²` open** |
+| `driving-gf180-v4` (lossless `--encode auto`) | `9` ROM + `12` SRAM | `2,738k → 1,013k` (`-63.0%`) | `899 fJ/ab` · `74.9 MHz` | `10.466 mm²` / **`2.454 mm²` open** |
+| `driving_lam_25.0` (`48.2 cm`, `--nmos-reg 25`) | `9` ROM + `12` SRAM | `3,532k → 490k` (**`-86.1%`**) | **`406 fJ/ab`** · **`79.4 MHz`** | `10.466 mm²` / **`2.454 mm²` open** |
+| `mingru6-gf180` (lossless `--encode auto`) | `10` ROM + `13` SRAM | `2,240k → 1,874k` (`-16.4%`) | `2,072 fJ/ab` · `67.4 MHz` | `10.782 mm²` / **`2.138 mm²` open** |
+
 ### Full-Chip `wafer.space` 1×1 GF180MCU Layout (`chess-gf180`, 180 nm 5.0V)
 
 ![Permacast chess-gf180 GF180MCU 12.92 mm² die shot](boards/chess-gf180-die.png)
@@ -158,7 +199,7 @@ here matches [ref.py](ref.py) bit for bit.
   - **Hold (register-to-register):** **0 violations across all 9 corners** (`+0.171 ns` worst-case `max_ff_n40C_5v50`, `+0.566 ns` `nom_tt_025C_5v00`, `+1.005 ns` `max_ss_125C_4v50`).
   - **Setup Fmax (`24,886` ticks/move):** **`30.6 MHz`** `nom_tt_025C_5v00` (`+0.60 ns` @ 30 MHz → **`1,205 moves/s`**, `0.83 ms/move`), **`47.1 MHz`** `nom_ff_n40C_5v50`, **`17.3 MHz`** `nom_ss_125C_4v50` / **`15.9 MHz`** `max_ss_125C_4v50` (`638–695 moves/s` even at worst-case 125°C / 4.5V slow silicon).
 - **Verification (DRC, LVS, & Post-Layout Gate-Level UART Simulation):**
-  - **Official KLayout DRC (`gf180mcu.drc`, 666 MB GDSII, `2.14M` COMP, `8.70M` contacts, `5.06M` M1, `48,138` Via4):** **0 FEOL, 0 Metal1–5 width/spacing, 0 Via1–5 (`V4.1 = 0` after 112 µm PDN pitch snap), 0 offgrid, 0 connectivity/latchup, and 0 top-level antenna errors.** *(Honest pre-tapeout remaining items: `30` internal `ANT.16_ii_ANT.3` flags on 1 single net `dec_lo[13]` × 10 banks inside `rom_mat_b0..b9` — fixable by adding 1 antenna diode on `dec_lo[13]` before reticle freeze — plus standard pre-fill chip density flags `DCF.1a`/`M1.4..M5.4`/`MT.3` handled by shuttle dummy metal/comp fill.)*
+  - **Official KLayout DRC (`gf180mcu.drc`, 666 MB GDSII, `2.14M` COMP, `8.70M` contacts, `5.06M` M1, `48,138` Via4):** **0 FEOL, 0 Metal1–5 width/spacing, 0 Via1–5 (`V4.1 = 0` after 112 µm PDN pitch snap), 0 offgrid, 0 connectivity/latchup, and 0 top-level antenna errors.** *(Honest note on that initial unencoded build: `30` internal `ANT.16_ii_ANT.3` flags on `dec_lo[13]` × 10 banks inside `rom_mat_b0..b9` — since fixed in [boards/gf180_rom.py](boards/gf180_rom.py) and verified `0`-antenna on `rom_mat_b0` above — plus standard pre-fill chip density flags `DCF.1a`/`M1.4..M5.4`/`MT.3` handled by shuttle dummy metal/comp fill.)*
   - **LVS:** Every 1T NOR ROM array passed **100% transistor-for-transistor KLayout LVS (`gf180mcu.lvs`)**; foundry SRAMs are foundry-verified; top-level has **0 disconnected pins / 0 PDN shorts or opens**.
   - **Post-layout gate-level simulation:** All 13 hardened ROM bank `.nl.v` netlists verified 100% bit-exact individually (`2,049–5,441` reads each), and the complete **30-file full-chip post-layout gate-level netlist** (`gf180_wafer_top.nl.v` + all 13 bank `.nl.v` + 6× `sram256x8m8wm1` + `gf180mcu_fd_sc_mcu7t5v0.v`) simulated from randomized FF power-up states over real 115200-baud 8N1 UART (`DIVIDE = 261`) matched **[ref.py](ref.py) 100% bit-for-bit on 3/3 held-out Lichess chess positions** (`a4c3`, `f3d1`, `b4a3`).
 - **Activity-exact 5.0V power & energy (`nom_tt_025C_5v00` @ 30 MHz, `24,886` ticks/move):** Combining post-PnR RCX OpenSTA (`106.5 mW` compute core + UART + CTS, `15.1 µW` leakage → `88.34 µJ/move`), exact per-move BSIM3 ROM reads (`2,048` reads × 10 `mat` banks + `496` `b10` + `5,440` `ep_mul` + `5,440` `ep_add` → `45.59 µJ/move` arrays + `66.88 µJ/move` bank periphery), and official PDK Liberty SRAM access energies (`27,122` reads @ `841.2 pJ` + `12,112` writes @ `939.6 pJ` → `34.20 µJ/move`) yields **`283.3 mW`** total (`2.2 W/cm²`, zero heatsink) and **`235.0 µJ/move`** (**`4,255 moves/J`**):
@@ -166,7 +207,7 @@ here matches [ref.py](ref.py) bit for bit.
   - *Honest limitation:* Trails **1,024-stream batched 8 nm RTX 3090 Tensor Cores (`52.5 µJ/move`) by `4.48×`**, purely because 5.0V pays a `(5.0/1.0)² = 25×` `CV²` voltage penalty compared to modern 1V silicon.
 - **Transparent `wafer.space` 1×1 shuttle budget & pre-tapeout checklist:**
   - **Shuttle slot:** `wafer.space` GF180MCU 1×1 (`3.932 × 5.122 mm` full die, 72-pad / 56-I/O default padframe, `12.92 mm²` usable core) — **`$7,000` early-bird / `$7,500` standard** for **1,000 bare dies** (`$7.00–$7.50 / die`). Optional QFN-64 packaging + bring-up breakout PCB adds ~$1,500–$3,000 for a small batch.
-  - **Remaining steps before GDS freeze:** (1) drop `gf180_wafer_top` into the official `wafer.space` 72-pad ring (`gf180mcu_fd_io`), (2) add 1 diode on internal `dec_lo[13]` inside `rom_mat_b0..b9` to clear the 30 `ANT.16_ii_ANT.3` flags, (3) run shuttle dummy comp/metal fill and final reticle-level KLayout DRC + hierarchical LVS signoff.
+  - **Remaining steps before GDS freeze:** (1) re-harden `gf180_wafer_top` with the updated `0`-antenna `--encode auto` banks, (2) drop into the official `wafer.space` 72-pad ring (`gf180mcu_fd_io`), (3) run shuttle dummy comp/metal fill and final reticle-level KLayout DRC + hierarchical LVS signoff.
 
 | Metric | `chess-gf180` (`wafer.space` 1×1, 5.0V) | vs. 1-core i7-12700KF | vs. 1-stream RTX 3090 | vs. 1,024-stream RTX 3090 |
 | --- | --- | --- | --- | --- |

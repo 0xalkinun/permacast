@@ -527,13 +527,30 @@ def generate(
     gds.box(L_METAL3, 0, y_vdd_rail_0, total_w, y_vdd_rail_1)
     gds.label(L_M3_LBL, total_w // 2, (y_vdd_rail_0 + y_vdd_rail_1) // 2, 'VDD')
 
-    # Horizontal Poly2 wordlines + Metal3 wordline straps + WL[r] pins
+    # Horizontal Metal3 wordline straps + WL[r] pins + per-block segmented Poly2 & stitches.
+    # Segmenting Poly2 per tap_every-column block keeps Poly2 area/gate ratio << 200 (ANT.1)
+    # even on ultra-sparse Transistor-Deletion QAT rows with 1 NMOS in 1,536 columns, while
+    # omitting Poly2 & stitch contacts completely on all-1 (0-NMOS) blocks.
     poly_x0 = col_x[0] - wn // 2 - PL_CAP
     poly_x1 = stitch_x[-1] + 220
     for r in range(rows):
         yw = y_wl(r)
-        gds.box(L_POLY2, poly_x0, yw - ln // 2, poly_x1, yw + ln // 2)
-        gds.box(L_METAL3, 0, yw - M3_W // 2, stitch_x[-1] + 240, yw + M3_W // 2)
+        last_sx = None
+        for b, (c_start, c_end) in enumerate(block_ranges):
+            if any(grid[r][c] == 0 for c in range(c_start, c_end)):
+                sx = stitch_x[b]
+                last_sx = sx
+                px0 = col_x[c_start] - wn // 2 - PL_CAP
+                px1 = sx + 180
+                gds.box(L_POLY2, px0, yw - ln // 2, px1, yw + ln // 2)
+                gds.cbox(L_POLY2, sx, yw, 360, max(ln, 360))
+                gds.cbox(L_CONTACT, sx, yw, CO_SZ, CO_SZ)
+                gds.cbox(L_METAL1, sx, yw, M1_PADW, M1_PADH)
+                gds.cbox(L_VIA1, sx, yw, V1_SZ, V1_SZ)
+                gds.cbox(L_METAL2, sx, yw, M2_PADW, M2_PADH)
+                gds.cbox(L_VIA2, sx, yw, V2_SZ, V2_SZ)
+        m3_x1 = (last_sx + 240) if last_sx is not None else 1000
+        gds.box(L_METAL3, 0, yw - M3_W // 2, m3_x1, yw + M3_W // 2)
         gds.label(L_M3_LBL, 500, yw, f'WL[{r}]')
 
     # Horizontal PRE_B Poly2 gates + Metal3 straps (N_PRE parallel fingers joined by left M3 pin bar)
@@ -544,16 +561,8 @@ def generate(
     gds.box(L_METAL3, 0, y_pre_lo, 1000, y_pre_hi)
     gds.label(L_M3_LBL, 500, (y_pre_lo + y_pre_hi) // 2, 'PRE_B')
 
-    # Wordline + PRE_B stitch columns (Poly2 -> Contact -> M1 -> Via1 -> M2 -> Via2 -> M3)
+    # PRE_B stitch columns (Poly2 -> Contact -> M1 -> Via1 -> M2 -> Via2 -> M3)
     for sx in stitch_x:
-        for r in range(rows):
-            yw = y_wl(r)
-            gds.cbox(L_POLY2, sx, yw, 360, max(ln, 360))
-            gds.cbox(L_CONTACT, sx, yw, CO_SZ, CO_SZ)
-            gds.cbox(L_METAL1, sx, yw, M1_PADW, M1_PADH)
-            gds.cbox(L_VIA1, sx, yw, V1_SZ, V1_SZ)
-            gds.cbox(L_METAL2, sx, yw, M2_PADW, M2_PADH)
-            gds.cbox(L_VIA2, sx, yw, V2_SZ, V2_SZ)
         for f in range(N_PRE):
             ypg = y_pgate(f)
             gds.cbox(L_POLY2, sx, ypg, 360, max(lp, 360))

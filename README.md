@@ -126,14 +126,18 @@ UART), though neither has been tried on physical hardware yet.
 For standard-cell ASICs (Tiny Tapeout IHP SG13G2 130 nm), compile with `--tiny`
 and wrap with [boards/tt-ihp.v](boards/tt-ihp.v). For megabit `wafer.space`
 GF180MCU chips, [boards/gf180_rom.py](boards/gf180_rom.py) compiles `.hex`
-weight banks into 1T diffusion-programmed NOR mask-ROM macros (GDSII, SPICE,
-LEF, BSIM3-calibrated Liberty, and Verilog), and [boards/gf180_chip.py](boards/gf180_chip.py)
-assembles any `--macros` model with foundry `gf180mcu_fd_ip_sram` macros and
-hierarchical LibreLane 3.0.17 configs for a `12.92 mm²` `wafer.space` 1×1 slot:
+weight banks into transistor-minimal 1T diffusion-programmed NOR mask-ROM
+macros (`--encode auto`: balanced symbol coding + bitline polarity inversion,
+segmented Poly2, GDSII, SPICE, LEF, BSIM3-calibrated Liberty, and Verilog),
+paired with differentiable Transistor-Deletion QAT (`--nmos-reg` in `train*.py`).
+[boards/gf180_chip.py](boards/gf180_chip.py) assembles all three `GF180` domains
+(`chess-gf180`, `driving-gf180-v4`, `mingru6-gf180`) with foundry
+`gf180mcu_fd_ip_sram` macros and hierarchical LibreLane 3.0.17 configs inside a
+single `12.92 mm²` `wafer.space` 1×1 slot:
 
     python compile.py models/chess-tiny-16k.pc out 1 1 --tiny
-    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0
-    python boards/gf180_chip.py models/chess-gf180.pc -o out/gf180 --matrix 64 --vector 1 --voltage 5p0
+    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0 --encode auto
+    python boards/gf180_chip.py models/chess-gf180.pc -o out/gf180 --matrix 64 --vector 1 --voltage 5p0 --encode auto
 
 ## Demos
 
