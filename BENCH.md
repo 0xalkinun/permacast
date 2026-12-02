@@ -58,6 +58,7 @@ here matches [ref.py](ref.py) bit for bit.
 | driving-gf180 | 974e810ba5e6 | 4,085,500 | 740,702 | 55.0 cm (17.9 / 124.0) | 80,727 | 29,855 | 4,346,370 |
 | driving-gf180-v4 | dfbebc8acd4f | 4,117,962 | 669,714 | 49.8 cm (16.1 / 112.7) | 85,826 | 35,410 | 5,423,882 |
 | driving-gf180-v5 | 3f42705ec90d | 4,074,346 | 865,948 | 48.9 cm (15.4 / 108.6) | 76,085 | 24,318 | 3,937,349 |
+| driving-gf180-qat | e38115d0dcab | 4,117,472 | 659,634 | **48.2 cm (15.1 / 108.2)** | 81,725 | 34,005 | 5,073,219 |
 | driving-k7 | cd4f9fe0a98e | 23,154,026 | 2,164,424 | 50.8 cm (17.6 / 111.7) | 16,856 | 17,324 | 1,720,943 |
 | driving-k7-v2 | 9304dd560c7f | 23,152,196 | 2,168,456 | **46.6 cm (14.8 / 105.7)** | 16,959 | 17,182 | 1,732,698 |
 
@@ -150,7 +151,9 @@ here matches [ref.py](ref.py) bit for bit.
 
 ### Transistor-Minimal 1T Mask-ROM Encoding, QAT & Open-PDK Crossover
 
-- **Physical weight asymmetry (`ngspice` 42 BSIM3, 512-row 5.0V bitline):** In a 1T diffusion-programmed NOR mask-ROM, `bit == 1` omits the NMOS pull-down (zero drain/gate capacitance, zero bitline discharge), whereas `bit == 0` instantiates an NMOS pull-down, yielding a superlinear bitline energy law $E_{\text{array}} \propto p_0(C_{\text{M2}} + p_0 R C_{\text{drain}})V_{\text{DD}}^2$. Direct `ngspice` BSIM3 sweeps (`sm141064.ngspice`, 512 rows, 5.0V) across `N_NMOS = 480 → 256 → 133 → 76 → 32` reduce expected bitline energy `E_bl·p0` by **`15.4×`** (`7,886 → 2,865 → 1,083 → 511 → 180 fJ`), slow-corner access `ss t_acc` by **`2.46×`** (`7.08 → 4.75 → 3.47 → 2.88 → 2.42 ns`), and `ss t_pre90` by **`2.05×`** (`9.03 → 7.08 → 5.34 → 4.41 → 3.68 ns`).
+- **Physical weight asymmetry (`ngspice` 42 BSIM3, 512-row bitline — 5.0V thick-oxide & 3.3V thin-oxide):** In a 1T diffusion-programmed NOR mask-ROM, `bit == 1` omits the NMOS pull-down (zero drain/gate capacitance, zero bitline discharge), whereas `bit == 0` instantiates an NMOS pull-down, yielding a superlinear bitline energy law $E_{\text{array}} \propto p_0(C_{\text{M2}} + p_0 R C_{\text{drain}})V_{\text{DD}}^2$. Direct `ngspice` BSIM3 sweeps (`sm141064.ngspice`, 512 rows) across `N_NMOS = 480 → 256 → 133 → 76 → 32` show:
+  - **5.0V thick-oxide (`nfet_05v0`/`pfet_05v0`):** Expected bitline energy `E_bl·p0` drops **`43.8×`** (`7,886 → 2,865 → 1,083 → 511 → 180 fJ`, `15.4×` from `480 → 76`), `ss t_acc` improves **`2.93×`** (`7.08 → 4.75 → 3.47 → 2.88 → 2.42 ns`), and `ss t_pre90` improves **`2.45×`** (`9.03 → 7.08 → 5.34 → 4.41 → 3.68 ns`).
+  - **3.3V thin-oxide (`nfet_03v3`/`pfet_03v3`):** Expected bitline energy `E_bl·p0` drops a further **`2.84×`** at every density (`2,779 → 1,004 → 380 → 180 → 63 fJ` — **`43.8×`** lower at `N=76` and **`125×`** lower at `N=32` vs. raw 5.0V!), while `ss t_acc` improves to `3.84 → 2.60 → 1.91 → 1.59 → 1.35 ns` (`ss t_pre90` `4.25 → 3.07 → 2.26 → 1.86 → 1.56 ns`).
 - **Co-designed encoding (`--encode auto`) + Transistor-Deletion QAT (`--nmos-reg`):** [boards/gf180_rom.py](boards/gf180_rom.py) pairs balanced frequency-optimal $k$-bit symbol coding (`sym3`, post-register decode = zero half-cycle timing impact, `+3.8%` bank area) with per-bitline polarity inversion (`col_inv`, `0.0 µm²` periphery, guarantees `max_col_zeros ≤ rows/2`). Crucially, pushing weights toward zero *without* encoding **worsens** 1T NOR energy by **`+44–81%`** (two's-complement `0 = 000` maximizes NMOS count); co-designing `--nmos-reg` with `--encode auto` deletes **`51–87%`** of physical NMOS transistors and cuts 5.0V array energy **`2.65–11.5×`** while **matching or improving** held-out quality across all three domains (below, BSIM3-calibrated 5.0V `64 × 1` chips):
 
 | Domain (Model / Setup) | `--nmos-reg λ` | Held-out Quality | Raw `p0` (`E_arr`) | Enc `p0` (NMOS vs. `λ=0` raw) | Enc `E_arr` (Ratio vs. `λ=0` raw) | Worst `ss` Fmax |
@@ -186,7 +189,7 @@ here matches [ref.py](ref.py) bit for bit.
 | --- | :---: | ---: | ---: | ---: |
 | `chess-gf180` (lossless `--encode auto`) | `8` ROM + `7` SRAM | `2,129k → 1,847k` (`-13.2%`) | `2,114 fJ/ab` · `67.4 MHz` | `8.785 mm²` / **`4.135 mm²` open** |
 | `driving-gf180-v4` (lossless `--encode auto`) | `9` ROM + `12` SRAM | `2,738k → 1,013k` (`-63.0%`) | `899 fJ/ab` · `74.9 MHz` | `10.466 mm²` / **`2.454 mm²` open** |
-| `driving_lam_25.0` (`48.2 cm`, `--nmos-reg 25`) | `9` ROM + `12` SRAM | `3,532k → 490k` (**`-86.1%`**) | **`406 fJ/ab`** · **`79.4 MHz`** | `10.466 mm²` / **`2.454 mm²` open** |
+| `driving-gf180-qat` (`48.2 cm`, `--nmos-reg 25`) | `9` ROM + `12` SRAM | `3,532k → 490k` (**`-86.1%`**) | **`406 fJ/ab`** · **`79.4 MHz`** | `10.466 mm²` / **`2.454 mm²` open** |
 | `mingru6-gf180` (lossless `--encode auto`) | `10` ROM + `13` SRAM | `2,240k → 1,874k` (`-16.4%`) | `2,072 fJ/ab` · `67.4 MHz` | `10.782 mm²` / **`2.138 mm²` open** |
 
 ### Full-Chip `wafer.space` 1×1 GF180MCU Layout (`chess-gf180`, 180 nm 5.0V)
@@ -218,6 +221,21 @@ here matches [ref.py](ref.py) bit for bit.
 | **Power / Energy per Move** | **`283.3 mW` · `235.0 µJ/move` (`4,255 moves/J`)** | **`1.63×` better** (`382 µJ`) | **`18.4×` better** (`4,330 µJ`) | `0.22×` (`52.5 µJ`, 5.0V `V²` tax) |
 | **Verification** | `0` FEOL/BEOL/Via/Offgrid DRC · 1T ROM LVS · **3/3 UART GL-sim ✅** | bit-exact vs. `ref.py` | bit-exact vs. `ref.py` | bit-exact vs. `ref.py` |
 
+### Segmented-Poly2 `--encode auto` & Transistor-Deletion QAT Full-Chip Layouts (`wafer.space` 1×1, `12.92 mm²`)
+
+![Permacast driving-gf180-qat Transistor-Deletion 12.92 mm² die shot](boards/driving-gf180-qat-die.png)
+
+- **Visual Transistor Deletion in physical silicon:** On [boards/driving-gf180-qat-die.png](boards/driving-gf180-qat-die.png) (`driving-gf180-qat`, `48.2 cm` MAE, `-86.1%` NMOS vs. raw), the bright green bands inside `rom_mat_b1` (top right) and `rom_mat_b3` (second row right) are physical array regions where `--nmos-reg 25.0` + `--encode auto` + segmented Poly2 omitted `85–91%` of NMOS pull-downs and Poly2 segments—shrinking the full-chip `12.92 mm²` GDSII from **`643 MB`** (Chess) to **`332 MB`** (Driving QAT).
+- **Activity-exact 5.0V & 3.3V energy breakdown (30 MHz `nom_tt_025C_5v00`, zero double-counting):** Combining post-PnR OpenSTA core+CTS power, activity-weighted standby/active RC-extracted bank periphery OpenSTA power across all hardened banks, exact 1-step Verilator RTL read counters × BSIM3 array energy (`5.0V` and direct `3.3V` `ngspice` `2.84×↓`), and official PDK Liberty SRAM access energies (`841–1,017 pJ`):
+  - **Transistor-Deletion QAT collapses Driving's 4.12 Mbit ROM array energy ~9×**, from `~150 µJ` (unencoded) down to **`16.8 µJ/frame`** (`5.1%` of total chip energy, smaller than its 12 activation SRAMs at `53.6 µJ`!)—and **`5.9 µJ/frame`** at 3.3V thin-oxide.
+  - **Architectural bottleneck shift:** Once ROM bitlines drop to `5.1%` of chip energy, **ungated CTS & bank clock trees** account for `~62%` of total chip energy (`TopLogic 147.8 µJ` + `BankPeriph 110.4 µJ`), showing that simple per-bank ICG clock gating is the next highest-leverage optimization.
+  - *Honest physical signoff notes:* Both full-chip post-layout gate-level netlists (`gf180_wafer_top.nl.v` + all hardened bank `.nl.v` + foundry SRAMs, with race-free NBA FF models avoiding zero-delay PDK UDP shoot-through) pass **100% bit-exact 115200-baud UART GL-sim against [ref.py](ref.py)** (`3/3` Lichess boards on Chess `r3`, `2/2` held-out `comma2k19` highway frames on Driving QAT). Both pass **0 FEOL, 0 `ANT.1`, 0 M1/M5, 0 offgrid, and 0 connectivity errors** on official `gf180mcu.drc`. Remaining localized pre-tapeout items: Chess `r3` has `16` non-density items (`6` `V4.1` PDN edge + `6` `ANT.16_ii_ANT.3` in `rom_mat_b5` + `4` non-bloated LEF edge-spacing `M3.2a/M4.2a`); Driving QAT ran with `RUN_POST_GRT_RESIZER_TIMING=False` and streamed from pre-diode-repair `drt-run-0` (`0` TrDRC), leaving `10.4 MHz` `nom_tt` Fmax (`318 fps` = `16×` real-time 20 Hz) / `53` r2r hold viols (`-1.63 ns`) and `586` top-level `ANT.16` + `50` non-bloated LEF edge-spacing flags (fixed cleanly by enabling `-bloat_occupied_layers` in LEF export + post-GRT resize).
+
+| Full-Chip `wafer.space` 1×1 Build (`12.92 mm²`, `768 Kb` banks) | GDSII / Macros / StdCell (Util) | 9-Corner RCX Fmax (`nom_tt` / `ss` / `ff`, r2r Hold) | 1-Step Energy Breakdown @ 5.0V (`Top` + `Periph` + `ROM` + `SRAM`) | **5.0V Total** (vs. CPU / 1-GPU) | **3.3V Total** (vs. CPU / 1k-GPU) | KLayout DRC / Post-PnR UART GL-Sim |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Chess** (`chess-gf180`, `--encode auto`, `8` ROM + `7` SRAM) | `643 MB` · `8.83` + `1.10 mm²` (`28.1%`) | **`36.3`** / `20.7` / `55.3 MHz` (**`0` hold**, `+0.173 ns` `max_ff`) | `94.8` + `82.0` + `71.9` + `32.4 µJ` | **`281.1 µJ`** (`1.36×` / `15.4×`) | **`116.4 µJ`** (`3.28×` / `2.22×` behind) | `0` FEOL/`ANT.1`, `16` local · **3/3 bit-exact ✅** |
+| **Driving QAT** (`driving-gf180-qat`, `48.2 cm`, `-86.1%` NMOS, `9` ROM + `12` SRAM) | **`332 MB`** · `10.49` + `1.16 mm²` (`50.9%`) | `10.4` / `5.5` / `17.5 MHz` (`53` hold, no post-GRT rsz) | `147.8` + `110.4` + **`16.8`** + `53.6 µJ` | **`328.6 µJ`** (`1.28×` / `14.2×`) | **`141.7 µJ`** (`2.97×` / `2.47×` behind) | `0` FEOL/`ANT.1`/`Via`, `636` top-ant/edge · **2/2 bit-exact ✅** |
+
 ## Energy Baselines (Watts & Joules/step)
 
 Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
@@ -243,6 +261,7 @@ Reproducible via `python bench.py --energy --seconds 3.0 models/*.pc`:
 | Driving | `driving-ecp5-v2` | 35.1 W | 156.5 µJ (6,391) | 164.7 W | 42,088 | 3.91 mJ (256) | 272.7 W | 7,885,936 | 34.6 µJ (28,922) |
 | Driving | `driving-gf180-v4` | 35.8 W | 420.5 µJ (2,378) | 175.5 W | 37,618 | 4.67 mJ (214) | 321.0 W | 5,582,851 | 57.5 µJ (17,392) |
 | Driving | `driving-gf180-v5` | 36.2 W | 476.6 µJ (2,098) | 165.8 W | 24,318 | 6.82 mJ (147) | 307.0 W | 3,937,349 | 78.0 µJ (12,826) |
+| Driving | `driving-gf180-qat` | — | — | 162.0 W | 38,126 | 4.25 mJ (235) | 305.9 W | 5,628,747 | 54.3 µJ (18,400) |
 | Driving | `driving-k7-v2` | 38.4 W | **2.29 mJ** (436) | 193.7 W | 18,196 | **10.64 mJ** (94) | 334.4 W | 1,785,204 | **187.3 µJ** (5,339) |
 
 *(Honest takeaway: On 1-stream inference across the K7 flagships, a single AVX-VNNI core of an i7-12700KF (`37.3–38.4 W`, **`2.23–2.29 mJ/step`**) already beats the hardened 1-stream RTX 3090 (`7.76–11.24 mJ/step`) by **3.5–4.9×** on energy per step; physical XC7K480T rail Watts and J/step at 42k–49k steps/s will be measured here once the `YZCA-00338` board arrives. At 1,024 streams, however, Ampere INT8 Tensor Cores drive the same RTX 3090 down to **141–199 µJ/step** (`5,026–7,104 steps/J`), beating 1-core CPU by **11.5–15.8×** and decisively beating any 28 nm FPGA on batched energy per step. Winning batched energy requires custom silicon beyond an FPGA—and on our hardened 130 nm IHP SG13G2 logic-ROM ASICs above, post-layout OpenSTA beats 1-core CPU by **46–222×**, beats the 1,024-stream RTX 3090 by **35–97×** (`75.2 nJ` vs `6.7 µJ` on `driving-tiny-16k-2x2`, `236.2 nJ` vs `22.9 µJ` on `chess-tiny-16k`, `633.2 nJ` vs `22.2 µJ` on `tiny-16k-v4`), and beats 1-stream RTX 3090 by **1,610–21,700×**!)*

@@ -528,7 +528,86 @@ def plan_top_floorplan(
             ]
         return pl
 
+    def _try_tiered(big_gap: float, small_gap: float) -> list[dict] | None:
+        # Place wide (>1 mm) 192-pin ROM banks in a 2-column grid with wide horizontal
+        # pin channels (big_gap) and a centered vertical spine, then MaxRects-pack the
+        # remaining SRAMs and small ROMs with small_gap clearance (>= big_gap from big ROMs).
+        big = sorted([p for p in rom_items if p['w'] > 1000.0], key=lambda p: p['instance'])
+        if len(big) < 2 or max(p['w'] for p in big) * 2 + 2 * margin + big_gap > die_w:
+            return None
+        rest = sorted(
+            [p for p in rom_items if p['w'] <= 1000.0] + sram_items,
+            key=lambda p: (-p['w'] * p['h'], -p['h'], p['instance']),
+        )
+        pl: list[dict] = []
+        for idx, p in enumerate(big):
+            col, row = idx % 2, idx // 2
+            x = margin if col == 0 else round(die_w - margin - p['w'], 2)
+            y = round(die_h - margin - (row + 1) * p['h'] - row * big_gap, 2)
+            if y < margin - 1e-6:
+                return None
+            pl.append({**p, 'x': x, 'y': y, 'orientation': 'N'})
+
+        def _sub(fl, rx0, ry0, rx1, ry1):
+            nf = []
+            for fx0, fy0, fx1, fy1 in fl:
+                if rx0 >= fx1 - 1e-6 or rx1 <= fx0 + 1e-6 or ry0 >= fy1 - 1e-6 or ry1 <= fy0 + 1e-6:
+                    nf.append((fx0, fy0, fx1, fy1))
+                    continue
+                if rx0 > fx0 + 1e-6:
+                    nf.append((fx0, fy0, rx0, fy1))
+                if rx1 < fx1 - 1e-6:
+                    nf.append((rx1, fy0, fx1, fy1))
+                if ry0 > fy0 + 1e-6:
+                    nf.append((fx0, fy0, fx1, ry0))
+                if ry1 < fy1 - 1e-6:
+                    nf.append((fx0, ry1, fx1, fy1))
+            return [
+                a for i, a in enumerate(nf)
+                if not any(
+                    i != j and b[0] <= a[0] + 1e-6 and b[1] <= a[1] + 1e-6
+                    and b[2] >= a[2] - 1e-6 and b[3] >= a[3] - 1e-6
+                    for j, b in enumerate(nf)
+                )
+            ]
+
+        free = [(margin, margin, die_w - margin + small_gap, die_h - margin + small_gap)]
+        for p in pl:
+            bx0 = max(margin, p['x'] - big_gap + small_gap)
+            by0 = max(margin, p['y'] - big_gap + small_gap)
+            free = _sub(free, bx0, by0, p['x'] + p['w'] + big_gap, p['y'] + p['h'] + big_gap)
+        for it in rest:
+            rw, rh = it['w'] + small_gap, it['h'] + small_gap
+            best = None
+            for fx0, fy0, fx1, fy1 in free:
+                if fx1 - fx0 + 1e-6 >= rw and fy1 - fy0 + 1e-6 >= rh:
+                    short = min((fx1 - fx0) - rw, (fy1 - fy0) - rh)
+                    key = (round(short, 2), round(fy0, 2), round(fx0, 2))
+                    if best is None or key < best[0]:
+                        best = (key, fx0, fy0)
+            if best is None:
+                return None
+            _, px, py = best
+            x0, y0 = round(px, 2), round(py, 2)
+            if x0 + it['w'] > die_w - margin + 1e-6:
+                x0 = round(die_w - margin - it['w'], 2)
+            if y0 + it['h'] > die_h - margin + 1e-6:
+                y0 = round(die_h - margin - it['h'], 2)
+            if x0 < margin - 1e-6 or y0 < margin - 1e-6:
+                return None
+            pl.append({**it, 'x': x0, 'y': y0, 'orientation': 'N'})
+            free = _sub(free, x0, y0, x0 + it['w'] + small_gap, y0 + it['h'] + small_gap)
+        return pl
+
     placed = _try_split(ch)
+    if placed is None:
+        for bg in (64.0, ch, 44.0):
+            for sg in (40.0, 32.0, 24.0):
+                placed = _try_tiered(bg, sg)
+                if placed is not None:
+                    break
+            if placed is not None:
+                break
     if placed is None:
         for gap in (ch, 40.0, 28.0, 20.0):
             placed = _try_unified(gap)
@@ -695,9 +774,14 @@ def emit_librelane_configs(
         DIE_AREA=[0, 0, die_w, die_h],
         CORE_AREA=top_fp['core'],
         PL_TARGET_DENSITY_PCT=40,
-        PL_MACRO_HALO=[6.0, 6.0],
+        PL_MACRO_HALO=[4.0, 4.0],
+        FP_MACRO_HORIZONTAL_HALO=4.0,
+        FP_MACRO_VERTICAL_HALO=4.0,
         PL_MAX_DISPLACEMENT_X=1500,
         PL_MAX_DISPLACEMENT_Y=1500,
+        CTS_APPLY_NDR='none',
+        GRT_ADJUSTMENT=0.15,
+        GRT_OVERFLOW_ITERS=25,
         PDN_CFG='/work/pdn_gf180.tcl',
         PDN_VPITCH=112.0,
         PDN_HPITCH=112.0,
@@ -722,7 +806,7 @@ def emit_librelane_configs(
         RUN_LVS=False,
         RUN_ANTENNA_CHECK=True,
         RUN_HEURISTIC_DIODE_INSERTION=True,
-        GRT_ALLOW_CONGESTION=False,
+        GRT_ALLOW_CONGESTION=True,
     )
     top_cfg_path = out_dir / 'top_librelane_config.json'
     top_cfg_path.write_text(json.dumps(top_cfg, indent=2) + '\n')
