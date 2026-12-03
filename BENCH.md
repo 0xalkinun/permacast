@@ -170,6 +170,57 @@ here matches [ref.py](ref.py) bit for bit.
 | **Driving** (`4.12 Mb`, 5k) | `60.0` | `50.3 cm` (`16.2 / 114.9`) | `0.857` (`5,727 fJ`) | `0.087` (**`-86.6%`**) | `318 fJ` (**`11.49×↓`**) | `81.7 MHz` |
 | **Driving** (`4.12 Mb`, 5k) | `150.0` | `52.7 cm` (`16.8 / 120.9`) | `0.903` (`6,246 fJ`) | `0.060` (**`-90.7%`**) | `235 fJ` (**`15.50×↓`**) | `79.4 MHz` |
 
+- **Component ablation across all three domains (`64 × 1`, `≤768 Kb` banks, `rows ≤ 512`):** Measured via `compile.py --macros` (`--max-bank-bits 786432`, uniform `rows ≤ 512` bank geometry on both 5.0V and 3.3V, BSIM3-calibrated `boards/gf180_rom.py` equations) on the matched-budget QAT pairs above, with held-out quality verified bit-exact via `golf.py`. Pure `+ sym3` applies balanced 3-bit frequency coding on `elem_bits = 3` matrix banks without `col_inv`; `+ sym3 + col_inv` (`--encode auto`) adds per-bitline inversion across all banks. Key findings:
+  - `col_inv` alone (`0.0 µm²` periphery) enforces `max_col_zeros ≤ rows/2` on every bitline, lifting worst-case `ss` Fmax from `49.1-56.5 MHz` to `67.4 MHz` (5.0V) and `102.6-117.9 MHz` to `140.8 MHz` (3.3V).
+  - Pure `sym3` captures most of the lossless NMOS and energy savings (`-40.1%` to `-65.1%` NMOS, `2.04-4.23×` lower 5.0V energy), but leaves worst-case `ss` Fmax capped at `49.4-66.7 MHz` because uncoded non-matrix banks (`elem_bits > 4`) and outlier bitlines retain dense columns.
+  - Pairing `sym3 + col_inv` captures both gains simultaneously (`2.08-4.36×` lower 5.0V energy, `67.6-74.9 MHz` `ss` Fmax). Applying `--nmos-reg` without encoding (`raw`) degrades NMOS (`+5.4%`, `+28.4%`, `+26.3%`) and 5.0V energy (`3,178`, `3,932`, `5,267 fJ/arr-bit`, i.e., `0.92×`, `0.68×`, `0.69×`) because two's-complement `0 = 000` maximizes NMOS count; pairing `--nmos-reg` with `--encode auto` reaches `2.65-8.99×` (5.0V) and `2.78-9.60×` (3.3V) lower array energy while improving held-out quality across all three domains.
+  - On full-chip Driving QAT silicon (below), adding per-bank `--icg + clkbuf_4` further cuts total chip energy from `323.1 µJ` (5.0V) / `139.4 µJ` (3.3V) ungated to `243.2 µJ` (5.0V) / `104.5 µJ` (3.3V) (`1.33×` system reduction). Raw bank-level JSON (including full-trained `models/` lossless ablations and Chess `384 Kb` cross-checks) is stored in `out/ablation_sweep/ablation.json`.
+
+| Domain (Held-out Quality) | Ablation Step | `p0` (`ΔNMOS`) | 5.0V `E_arr` (Ratio) | 3.3V `E_arr` (Ratio) | Worst `ss` Fmax (5.0V / 3.3V) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Chess** (`4.10 Mb`, 8k; `28.95%` / `3.603 bpm`) | Raw (`encode='none'`, `λ=0`) | `0.556` (`0.0%`) | `2,930.9 fJ` (`1.00×`) | `990.3 fJ` (`1.00×`) | `56.5 / 117.9 MHz` |
+| **Chess** (`4.10 Mb`, 8k; lossless) | `+ col_inv` only (`encode='col'`) | `0.431` (`-22.5%`) | `2,036.5 fJ` (`1.44×↓`) | `675.3 fJ` (`1.47×↓`) | `67.4 / 140.8 MHz` |
+| **Chess** (`4.10 Mb`, 8k; lossless) | `+ sym3` only (no `col_inv`) | `0.315` (`-43.3%`) | `1,323.3 fJ` (`2.21×↓`) | `430.2 fJ` (`2.30×↓`) | `66.7 / 138.6 MHz` |
+| **Chess** (`4.10 Mb`, 8k; lossless) | `+ sym3 + col_inv` (`auto`) | `0.313` (`-43.7%`) | `1,311.1 fJ` (`2.23×↓`) | `425.9 fJ` (`2.33×↓`) | `70.5 / 147.3 MHz` |
+| **Chess** (`29.62%` / `3.596 bpm`) | `+ QAT (λ=0.75) + auto` | **`0.273`** (**`-50.9%`**) | **`1,105.2 fJ`** (**`2.65×↓`**) | **`356.8 fJ`** (**`2.78×↓`**) | **`73.3 / 153.2 MHz`** |
+| **Language** (`4.13 Mb`, 4k; `1.0556 bpb`) | Raw (`encode='none'`, `λ=0`) | `0.522` (`0.0%`) | `2,683.3 fJ` (`1.00×`) | `902.2 fJ` (`1.00×`) | `55.1 / 116.8 MHz` |
+| **Language** (`4.13 Mb`, 4k; lossless) | `+ col_inv` only (`encode='col'`) | `0.463` (`-11.4%`) | `2,248.7 fJ` (`1.19×↓`) | `749.3 fJ` (`1.20×↓`) | `67.4 / 140.8 MHz` |
+| **Language** (`4.13 Mb`, 4k; lossless) | `+ sym3` only (no `col_inv`) | `0.313` (`-40.1%`) | `1,318.7 fJ` (`2.04×↓`) | `428.8 fJ` (`2.10×↓`) | `55.1 / 116.8 MHz` |
+| **Language** (`4.13 Mb`, 4k; lossless) | `+ sym3 + col_inv` (`auto`) | `0.308` (`-41.0%`) | `1,291.5 fJ` (`2.08×↓`) | `419.2 fJ` (`2.15×↓`) | `67.6 / 141.4 MHz` |
+| **Language** (`1.0550 bpb`) | `+ QAT (λ=0.50) + auto` | **`0.203`** (**`-61.1%`**) | **`785.3 fJ`** (**`3.42×↓`**) | **`251.6 fJ`** (**`3.59×↓`**) | **`69.0 / 147.6 MHz`** |
+| **Driving** (`4.12 Mb`, 5k; `51.6 cm`) | Raw (`encode='none'`, `λ=0`) | `0.645` (`0.0%`) | `3,649.4 fJ` (`1.00×`) | `1,247.8 fJ` (`1.00×`) | `49.1 / 102.6 MHz` |
+| **Driving** (`4.12 Mb`, 5k; lossless) | `+ col_inv` only (`encode='col'`) | `0.351` (`-45.6%`) | `1,524.4 fJ` (`2.39×↓`) | `499.4 fJ` (`2.50×↓`) | `67.4 / 140.8 MHz` |
+| **Driving** (`4.12 Mb`, 5k; lossless) | `+ sym3` only (no `col_inv`) | `0.225` (`-65.1%`) | `862.8 fJ` (`4.23×↓`) | `277.0 fJ` (`4.50×↓`) | `49.4 / 105.9 MHz` |
+| **Driving** (`4.12 Mb`, 5k; lossless) | `+ sym3 + col_inv` (`auto`) | `0.220` (`-65.8%`) | `836.4 fJ` (`4.36×↓`) | `267.7 fJ` (`4.66×↓`) | `74.9 / 156.2 MHz` |
+| **Driving** (`48.2 cm`, `driving-gf180-qat`) | `+ QAT (λ=25.0) + auto` | **`0.113`** (**`-82.5%`**) | **`405.7 fJ`** (**`8.99×↓`**) | **`130.0 fJ`** (**`9.60×↓`**) | **`79.4 / 160.9 MHz`** |
+
+- **`ngspice` 42 BSIM3 bitline-length sensitivity (`R ∈ {128, 256, 512, 1024}` rows):** Direct transient simulations on official `gf180mcuD` BSIM3 models (`design.ngspice` + `sm141064.ngspice`, 4-section distributed Metal2 RC from `gf180mcu_fd_sc_mcu7t5v0__nom.tlef`, verified within `<0.1%` of 8-section RC at `R = 1024`, `N_PRE = 4` stacked PMOS fingers, `15 fF` sense load, `120 ns` full-rail settled cycle so every bitline discharges to `<0.1% VDD` before precharge; raw JSON in `out/ablation_sweep/bsim3_bl_sweep.json`).
+  - **Superlinear scaling across length:** Dropping occupancy `15×` (`p0 = 0.9375 → 0.0625`) cuts expected `tt` bitline energy `E_bl·p0` by `34.5×`, `40.0×`, `44.1×`, and `46.7×` at `R = 128, 256, 512, 1024` (5.0V) and `33.7×`, `39.7×`, `44.4×`, and `47.5×` (3.3V), because the fixed `15 fF` sense and precharge-drain capacitance shrinks relative to bitline diffusion capacitance at larger `R`. At `R = 512`, `N = 256, 133, 76, 32` match the 512-row baseline above within `≤1.3%`; at dense `N = 480`, full-rail discharge yields conservative `ss t_pre90 = 11.09 ns` (5.0V) / `4.67 ns` (3.3V) vs. `9.03 / 4.25 ns` under a shorter `20-25 ns` cycle where `N = 480` does not reach `0 V`.
+  - **Honest `R = 1024` `N_PRE = 4` precharge knee (`ss` 125°C):** On 5.0V thick-oxide (`1.61 mm` bitline), `N_PRE = 4` hits a clear precharge limit on dense arrays: `p0 = 0.9375` (`N = 960`) requires `t_pre90 = 21.60 ns` (`t_acc = 13.49 ns`, `22.6 MHz` 2-phase Fmax) and fails direct transient precharge closure at both 30 MHz (`90.0% VDD` precharge, `35.6% VDD` residual evaluate) and 50 MHz (`71.0% VDD` precharge). At `p0 = 0.50` (`t_pre90 = 14.20 ns`, `34.0 MHz`), `N_PRE = 4` closes 30 MHz (`96.8% VDD`) but still fails 50 MHz (`87.9% VDD`). Only encoded/QAT occupancies (`p0 ≤ 0.25`, `t_pre90 = 9.93 → 6.73 ns`, `47.9-69.2 MHz`) restore clean `30-50 MHz` precharge closure at `R = 1024` 5.0V with `N_PRE = 4`, quantifying why [boards/gf180_chip.py](boards/gf180_chip.py) caps general 5.0V banks at `rows ≤ 512`. On 3.3V thin-oxide (`0.86 mm` bitline at `R = 1024`), `N_PRE = 4` closes precharge across all densities (`t_pre90 = 9.08 → 2.81 ns`, `52.2-128.2 MHz`).
+
+| Rows `R` | `p0` (`N_NMOS`) | 5.0V `E_bl·p0` (`tt`) | 5.0V `ss` `t_acc` / `t_pre90` | 5.0V `ss` Fmax | 3.3V `E_bl·p0` (`tt`) | 3.3V `ss` `t_acc` / `t_pre90` | 3.3V `ss` Fmax |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `128` | `0.9375` (`120`) | `2,328.0 fJ` | `2.08 / 3.24 ns` | `133.8 MHz` | `840.9 fJ` | `1.18 / 1.40 ns` | `186.5 MHz` |
+| `128` | `0.5000` (`64`) | `891.0 fJ` | `1.51 / 2.31 ns` | `166.2 MHz` | `324.1 fJ` | `0.87 / 1.01 ns` | `211.2 MHz` |
+| `128` | `0.2500` (`32`) | `345.3 fJ` | `1.18 / 1.78 ns` | `186.5 MHz` | `126.5 fJ` | `0.69 / 0.79 ns` | `228.5 MHz` |
+| `128` | `0.1250` (`16`) | `147.6 fJ` | `1.02 / 1.52 ns` | `198.6 MHz` | `54.3 fJ` | `0.60 / 0.68 ns` | `238.3 MHz` |
+| `128` | `0.0625` (`8`) | `67.5 fJ` | `0.94 / 1.39 ns` | `205.3 MHz` | `24.9 fJ` | `0.55 / 0.63 ns` | `243.5 MHz` |
+| `256` | `0.9375` (`240`) | `4,209.3 fJ` | `3.72 / 5.85 ns` | `78.8 MHz` | `1,499.5 fJ` | `2.07 / 2.49 ns` | `140.0 MHz` |
+| `256` | `0.5000` (`128`) | `1,543.8 fJ` | `2.57 / 4.00 ns` | `111.2 MHz` | `551.1 fJ` | `1.44 / 1.71 ns` | `169.8 MHz` |
+| `256` | `0.2500` (`64`) | `571.6 fJ` | `1.92 / 2.94 ns` | `145.4 MHz` | `204.5 fJ` | `1.09 / 1.27 ns` | `193.3 MHz` |
+| `256` | `0.1250` (`32`) | `235.7 fJ` | `1.59 / 2.41 ns` | `161.6 MHz` | `84.5 fJ` | `0.91 / 1.05 ns` | `207.6 MHz` |
+| `256` | `0.0625` (`16`) | `105.3 fJ` | `1.43 / 2.15 ns` | `170.7 MHz` | `37.8 fJ` | `0.82 / 0.93 ns` | `215.7 MHz` |
+| `512` | `0.9375` (`480`) | `7,971.9 fJ` | `6.99 / 11.09 ns` | `43.1 MHz` | `2,816.4 fJ` | `3.85 / 4.67 ns` | `93.5 MHz` |
+| `512` | `0.5000` (`256`) | `2,849.4 fJ` | `4.70 / 7.38 ns` | `63.5 MHz` | `1,005.0 fJ` | `2.60 / 3.11 ns` | `122.0 MHz` |
+| `512` | `0.2500` (`128`) | `1,024.0 fJ` | `3.39 / 5.26 ns` | `86.8 MHz` | `360.5 fJ` | `1.88 / 2.22 ns` | `147.8 MHz` |
+| `512` | `0.1250` (`64`) | `411.8 fJ` | `2.74 / 4.20 ns` | `106.5 MHz` | `144.7 fJ` | `1.53 / 1.78 ns` | `165.2 MHz` |
+| `512` | `0.0625` (`32`) | `180.9 fJ` | `2.41 / 3.67 ns` | `120.0 MHz` | `63.5 fJ` | `1.35 / 1.55 ns` | `175.6 MHz` |
+| `1024` | `0.9375` (`960`) | `15,496.8 fJ` | `13.49 / 21.60 ns` | `22.6 MHz` | `5,450.0 fJ` | `7.39 / 9.08 ns` | `52.2 MHz` |
+| `1024` | `0.5000` (`512`) | `5,460.5 fJ` | `8.93 / 14.20 ns` | `34.0 MHz` | `1,912.6 fJ` | `4.90 / 5.94 ns` | `77.6 MHz` |
+| `1024` | `0.2500` (`256`) | `1,928.9 fJ` | `6.33 / 9.93 ns` | `47.9 MHz` | `672.3 fJ` | `3.47 / 4.15 ns` | `100.6 MHz` |
+| `1024` | `0.1250` (`128`) | `764.1 fJ` | `5.02 / 7.80 ns` | `60.3 MHz` | `265.1 fJ` | `2.76 / 3.25 ns` | `117.5 MHz` |
+| `1024` | `0.0625` (`64`) | `332.0 fJ` | `4.37 / 6.73 ns` | `69.2 MHz` | `114.8 fJ` | `2.40 / 2.81 ns` | `128.2 MHz` |
+
 - **Physical DRC coupling & zero-area antenna closure:** Extreme transistor deletion (`>78%` NMOS deleted) leaves sparse wordlines with `≤12` NMOS gates, exposing `ANT.1` (Poly2-to-gate plasma antenna ratio `>200`) on continuous Poly2 wordlines. Segmenting Poly2 + trimming Metal3 straps per `tap_every`-column block (omitting Poly2/contacts on all-1 blocks) guarantees `ANT.1 = 0` down to 1 NMOS/row at `0 µm²` area cost, while explicit `gf180mcu_fd_sc_mcu7t5v0__antenna` diodes on `dec_lo[0..15]` eliminate all `ANT.16_ii_ANT.3` flags. Verified on a hardened `768 Kb` `sym3`-encoded bank (`rom_mat_b0`, `-78.3%` NMOS, `1.416 mm²` die, `6,332` stdcells @ `52.0%` util): **0 non-density KLayout DRC + 0 Antenna (`ANT.1 = 0`, `ANT.16_ii_ANT.3 = 0`)**, **0 setup/hold violations across all 9 PVT+RC corners**, **100% KLayout LVS match**, and **4,096/4,096 bit-exact post-PnR Verilator gate-level simulation**.
 - **Open-PDK Logic-ROM vs. 1T Mask-ROM vs. Foundry SRAM crossover (`gf180mcuD`, 70% stdcell util):** Yosys/ABC synthesized combinational logic ROMs beat 1T-5V mask-ROMs up to `16 Kb`, crossing over at **`~48–64 Kb`** on dense weights (`chess`), while ABC compresses structured sparse weights (`driving W0`) **`5.3×`** better—shifting the crossover up to **`~256–512 Kb`**:
 
