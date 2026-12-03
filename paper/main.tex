@@ -63,19 +63,23 @@ Across three qualitatively different benchmarks---TinyStories language modeling~
   We compare measured AVX-VNNI CPU (RAPL), 1-stream and 1,024-stream RTX\,3090 GPU (NVML), ECP5/Kintex-7 FPGAs, 130\,nm logic-ROM ASICs, and 180\,nm 1T mask-ROM ASICs---reporting both our decisive wins and the exact physical limits (5.0\,V $V^2$ tax and ungated CTS clock trees accounting for $62\%$ of post-QAT chip energy).
 \end{enumerate}
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \begin{subfigure}[b]{0.48\linewidth}
-    \includegraphics[width=\linewidth]{../boards/chess-gf180-die.png}
-    \caption{\texttt{chess-gf180} (dense)}
+  \begin{subfigure}[b]{0.31\linewidth}
+    \includegraphics[width=\linewidth]{../boards/stories-gf180-die.png}
+    \caption{Language (\texttt{mingru6-gf180}, 0.865\,bpb)}
   \end{subfigure}\hfill
-  \begin{subfigure}[b]{0.48\linewidth}
+  \begin{subfigure}[b]{0.31\linewidth}
+    \includegraphics[width=\linewidth]{../boards/chess-gf180-die.png}
+    \caption{Chess (\texttt{chess-gf180}, 35.07\% top-1)}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.31\linewidth}
     \includegraphics[width=\linewidth]{../boards/driving-gf180-qat-die.png}
-    \caption{\texttt{driving-gf180-qat} (-86.1\% NMOS)}
+    \caption{Driving QAT (\texttt{driving-gf180-qat}, -86.1\% NMOS)}
   \end{subfigure}
-  \caption{Full $12.92\,\text{mm}^2$ \texttt{wafer.space} 1$\times$1 GF180MCU GDSII dies. On \texttt{driving-gf180-qat} (b), bright green bands inside \texttt{rom\_mat\_b1} (top right) and \texttt{rom\_mat\_b3} (row 2 right) are physical silicon regions where Transistor-Deletion QAT + segmented Poly2 erased 85--91\% of NMOS pull-downs and wordlines, shrinking GDSII size from 643\,MB to 332\,MB while improving driving error from 48.9\,cm to 48.2\,cm MAE.}
+  \caption{All three flagship $12.92\,\text{mm}^2$ \texttt{wafer.space} 1$\times$1 GF180MCU full-chip GDSII dies (0\,TrDRC, bit-exact 115200-baud UART post-layout GL-sim). On \texttt{driving-gf180-qat} (c), bright green bands inside \texttt{rom\_mat\_b1} (top right) and \texttt{rom\_mat\_b3} (row 2 right) are physical silicon regions where Transistor-Deletion QAT + segmented Poly2 erased 85--91\% of NMOS pull-downs and wordlines, shrinking GDSII size from 643--654\,MB to 332\,MB while improving driving error from 48.9\,cm to 48.2\,cm MAE.}
   \label{fig:dieshot}
-\end{figure}
+\end{figure*}
 
 \section{Unified Bit-Exact Integer IR \& Compiler}
 \label{sec:ir}
@@ -260,8 +264,8 @@ Above the crossover ($4.1\,\text{Mb}$), we harden full-chip hierarchical GDSII l
 \begin{itemize}
   \item \textbf{Chess (\texttt{chess-gf180}, \texttt{--encode auto}):} 8 ROM + 7 SRAM ($8.83\,\text{mm}^2$ macros + $1.10\,\text{mm}^2$ stdcells @ $28.1\%$ util, 0\,TrDRC). 9-corner RCX STA achieves \textbf{36.3\,MHz} \texttt{nom\_tt} ($1{,}459\,\text{moves/s}$), $20.7\,\text{MHz}$ \texttt{nom\_ss}, $55.3\,\text{MHz}$ \texttt{nom\_ff}, and \textbf{0 reg-to-reg hold violations across all 9 corners} ($+0.173\,\text{ns}$ worst-case \texttt{max\_ff}). Official KLayout DRC passes \textbf{0 FEOL, 0 \texttt{ANT.1}, 0 M1/M2/M5, 0 Via1--3, 0 offgrid, 0 connectivity} (16 localized pre-tapeout items: 6 \texttt{V4.1} PDN-edge vias, 6 \texttt{ANT.16} in \texttt{rom\_mat\_b5}, 4 non-bloated LEF edge-spacing items).
   \item \textbf{Driving QAT (\texttt{driving-gf180-qat}, $-86.1\%$ NMOS):} 9 ROM + 12 SRAM ($10.49\,\text{mm}^2$ macros + $1.16\,\text{mm}^2$ stdcells @ $50.9\%$ util, 0\,TrDRC). The $332\,\text{MB}$ GDSII (nearly $2\times$ smaller than Chess's $643\,\text{MB}$) passes \textbf{0 FEOL, 0 \texttt{ANT.1}, 0 Via1--5, 0 M1/M5, 0 offgrid, 0 connectivity} on official \texttt{gf180mcu.drc}, proving \texttt{ANT.1 = 0} down to $p_0 = 0.031$. \emph{Honest note:} streaming from pre-diode-repair \texttt{drt-run-0} with post-GRT resizer disabled leaves $10.4\,\text{MHz}$ \texttt{nom\_tt} ($318\,\text{fps} = 16\times$ real-time 20\,Hz) / 53 hold viols and 586 top-level \texttt{ANT.16} + 50 non-bloated LEF spacing items, resolvable via \texttt{-bloat\_occupied\_layers} and post-GRT resizing.
-  \item \textbf{Language (\texttt{mingru6-gf180}):} \emph{[In progress: \texttt{hardened\_r8} PnR with uniform $\ge 42\,\mu\text{m}$ channels and column-aligned bank muxes; activity-exact energy already measured below.]}
-  \item \textbf{Post-Layout Gate-Level Verification:} Replacing the PDK's two zero-delay blocking FF UDPs (\texttt{udp\_hn\_iq\_ff}, \texttt{udp\_n\_iq\_ff}) with race-free non-blocking (\texttt{<=}) equivalents eliminates artificial zero-delay CTS shoot-through in Verilator. Both complete post-layout netlists (\texttt{gf180\_wafer\_top.nl.v} + all hardened bank \texttt{.nl.v} + SRAMs) match \texttt{ref.py} \textbf{100\% bit-for-bit over 115200-baud UART} (3/3 held-out Lichess chess positions; 2/2 held-out \texttt{comma2k19} highway frames).
+  \item \textbf{Language (\texttt{mingru6-gf180}, $0.865\,\text{bpb}$, \texttt{--encode auto}):} 10 ROM + 13 SRAM ($10.53\,\text{mm}^2$ macros via compact $1{,}450\times 935\,\mu\text{m}$ 768\,Kb banks + $1.17\,\text{mm}^2$ stdcells @ $52.6\%$ util, 0\,TrDRC, $7.17\,\text{m}$ wirelength, $654\,\text{MB}$ GDSII). 9-corner RCX STA achieves \textbf{35.4\,MHz} \texttt{nom\_tt} ($1{,}039\,\text{B/s}$), $20.0\,\text{MHz}$ \texttt{nom\_ss}, and $54.6\,\text{MHz}$ \texttt{nom\_ff} (with 2 minor \texttt{nom\_tt} hold viols at $-0.387\,\text{ns}$ due to disabled post-GRT resizing). Official KLayout DRC passes \textbf{0 FEOL, 0 \texttt{ANT.1}, 0 Via1--5, 0 M1/M2/M4/M5, 0 offgrid, 0 connectivity} (74 top-level \texttt{ANT.16} from pre-diode-repair \texttt{drt-run-0} + 4 \texttt{M3.2a/b} macro-edge spacing items).
+  \item \textbf{Post-Layout Gate-Level Verification:} Replacing the PDK's two zero-delay blocking FF UDPs (\texttt{udp\_hn\_iq\_ff}, \texttt{udp\_n\_iq\_ff}) with race-free non-blocking (\texttt{<=}) equivalents eliminates artificial zero-delay CTS shoot-through in Verilator. All three complete post-layout netlists (\texttt{gf180\_wafer\_top.nl.v} + all hardened bank \texttt{.nl.v} + SRAMs) match \texttt{ref.py} \textbf{100\% bit-for-bit over 115200-baud UART} (3/3 held-out Lichess chess positions; 2/2 held-out \texttt{comma2k19} highway frames; 9/9 TinyStories bytes, \texttt{"Once upon"} $\to$ \texttt{"nce upon "}).
 \end{itemize}
 
 \begin{table*}[t]
@@ -275,7 +279,7 @@ Domain & Cycles & Top Logic & Bank Periph & 1T ROM (BSIM3) & SRAM & \textbf{5.0\
 \midrule
 Chess (\texttt{--encode}) & 24,885 & 94.8\,$\mu$J & 82.0\,$\mu$J & 71.9\,$\mu$J & 32.4\,$\mu$J & \textbf{281.1\,$\mu$J} & \textbf{116.4\,$\mu$J} & 382.0\,$\mu$J & 4,330\,$\mu$J & 52.5\,$\mu$J \\
 Driving QAT (-86\%) & 32,681 & 147.8\,$\mu$J & 110.4\,$\mu$J & \textbf{16.8\,$\mu$J} (5.1\%) & 53.6\,$\mu$J & \textbf{328.6\,$\mu$J} & \textbf{141.7\,$\mu$J} & 420.5\,$\mu$J & 4,250\,$\mu$J & 54.3\,$\mu$J \\
-Language (\texttt{--encode}) & 34,057 & 154.1\,$\mu$J & 132.8\,$\mu$J & 84.2\,$\mu$J & 61.3\,$\mu$J & \textbf{432.3\,$\mu$J} & \textbf{181.3\,$\mu$J} & 467.7\,$\mu$J & 6,580\,$\mu$J & 84.1\,$\mu$J \\
+Language (\texttt{--encode}) & 34,057 & 194.7\,$\mu$J & 132.8\,$\mu$J & 84.2\,$\mu$J & 61.3\,$\mu$J & \textbf{472.9\,$\mu$J} & \textbf{199.0\,$\mu$J} & 467.7\,$\mu$J & 6,580\,$\mu$J & 84.1\,$\mu$J \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -291,7 +295,7 @@ Once ROM bitline energy is solved, \textbf{ungated CTS and ROM-bank clock trees}
 \label{sec:roofline}
 A core principle of Permacast is reporting every regime truthfully, including every regime where fixed-function silicon loses:
 \begin{itemize}
-  \item \textbf{Single-stream latency \& energy (180\,nm GF180 vs. CPU/GPU):} Even on a 20-year-old 180\,nm 5.0\,V node with zero external RAM/flash, all three chips ($281$--$432\,\mu\text{J}$) beat 1-core AVX-VNNI i7-12700KF ($1.08$--$1.36\times$) and 1-stream RTX\,3090 ($14.2$--$15.4\times$). At 3.3\,V thin-oxide ($116$--$181\,\mu\text{J}$), GF180 beats 1-core CPU by \textbf{2.58--3.28$\times$} and 1-stream RTX\,3090 by \textbf{32.9--37.2$\times$}.
+  \item \textbf{Single-stream latency \& energy (180\,nm GF180 vs. CPU/GPU):} Even on a 20-year-old 180\,nm 5.0\,V node with zero external RAM/flash, all three chips ($281$--$473\,\mu\text{J}$) match or beat 1-core AVX-VNNI i7-12700KF ($0.99$--$1.36\times$) and decisively beat 1-stream RTX\,3090 ($13.9$--$15.4\times$). At 3.3\,V thin-oxide ($116$--$199\,\mu\text{J}$), GF180 beats 1-core CPU by \textbf{2.35--3.28$\times$} and 1-stream RTX\,3090 by \textbf{32.9--37.2$\times$}.
   \item \textbf{Ultra-edge ($\le 16\,\text{Kb}$, 130\,nm IHP SG13G2):} Hardened logic-ROM ASICs ($75$--$633\,\text{nJ}$) beat 1-core CPU by \textbf{46--222$\times$} and beat even the \textbf{1,024-stream 8\,nm RTX\,3090 by 35--97$\times$}.
   \item \textbf{Batched throughput (where 180\,nm 5.0\,V \& FPGAs lose):} At 1,024 concurrent streams, Ampere INT8 Tensor Cores amortize board power down to $52.5$--$84.1\,\mu\text{J}$ ($4\,\text{Mb}$ tier) and $141$--$199\,\mu\text{J}$ ($24\,\text{Mb}$ tier), beating our 180\,nm 5.0\,V dies by $5.1$--$5.7\times$ purely due to the $(5.0/1.0)^2 = 25\times$ $CV^2$ supply penalty (narrowing to $2.16$--$2.47\times$ at 3.3\,V, and projected $\sim 1.5\times$ with per-bank ICG clock gating).
   \item \textbf{Mid-tier FPGAs (ECP5-85F \& Kintex-7 XC7K480T):} Real \texttt{nextpnr-ecp5} builds reach $14{,}782$--$44{,}153\,\text{steps/s}$ on a \$15 ECP5-85F ($1{,}029\times$ real-time driving). On 28\,nm Kintex-7 ($24\,\text{Mb}$ tier), Yosys synthesis at $512\times 64\times 8$ ($4{,}096\,\text{MACs/tick}$, $55$--$60\%$ LUTs, $71$--$76\%$ \texttt{RAMB36E1}) achieves $3{,}060$--$3{,}561\,\text{ticks/step}$, projecting $42.1$--$49.0\text{k}\,\text{steps/s}$ at 150\,MHz ($2.48$--$3.01\times$ faster than 1-core CPU and $1.96$--$3.04\times$ faster than 1-stream RTX\,3090). \emph{[Physical XC7K480T hardware Fmax and wall-power measurements will be added upon \texttt{YZCA-00338} board bring-up.]}

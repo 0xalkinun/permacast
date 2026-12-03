@@ -540,13 +540,17 @@ def plan_top_floorplan(
             key=lambda p: (-p['w'] * p['h'], -p['h'], p['instance']),
         )
         pl: list[dict] = []
-        for idx, p in enumerate(big):
-            col, row = idx % 2, idx // 2
-            x = margin if col == 0 else round(die_w - margin - p['w'], 2)
-            y = round(die_h - margin - (row + 1) * p['h'] - row * big_gap, 2)
-            if y < margin - 1e-6:
-                return None
-            pl.append({**p, 'x': x, 'y': y, 'orientation': 'N'})
+        row_top = die_h - margin
+        for row_start in range(0, len(big), 2):
+            pair = big[row_start : row_start + 2]
+            row_h = max(p['h'] for p in pair)
+            for col, p in enumerate(pair):
+                x = margin if col == 0 else round(die_w - margin - p['w'], 2)
+                y = round(row_top - p['h'], 2)
+                if y < margin - 1e-6:
+                    return None
+                pl.append({**p, 'x': x, 'y': y, 'orientation': 'N'})
+            row_top -= row_h + big_gap
 
         def _sub(fl, rx0, ry0, rx1, ry1):
             nf = []
