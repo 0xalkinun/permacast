@@ -22,7 +22,7 @@ compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py))
 - **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and laid out as a full **4.10 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `8×` `--encode auto` 1T NOR ROM + `7×` foundry SRAM, `36.3 MHz`, `0` hold viols across all 9 corners, `281.1 µJ/move` @ 5V / `116.4 µJ` @ 3.3V, bit-exact 3/3 UART GL-sim)**.
 - **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**, and laid out via **Transistor-Deletion QAT (`driving-gf180-qat`, `48.2 cm`, `-86.1%` physical ROM NMOS) + per-bank `--icg` clock gating** on **`12.92 mm²` GF180MCU (`47.1 MHz` = `1,441 fps`, `243.2 µJ/frame` @ 5V / `104.5 µJ` @ 3.3V, bit-exact 2/2 UART GL-sim)**.
 
-See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions, [BENCH.md](BENCH.md) for CPU, GPU, FPGA, 130 nm, and 180 nm ASIC measurements, and [paper/main.tex](paper/main.tex) for the research paper draft & vector figures.
+See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, 130 nm, and 180 nm ASIC measurements.
 
 ## The pieces
 
@@ -48,7 +48,6 @@ short program of integer operations.
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines (`--write-bench` for [BENCH.md](BENCH.md)) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
-| [paper](paper) | Flagship paper draft ([main.tex](paper/main.tex), [refs.bib](paper/refs.bib)) and reproducible figure generator ([make_figs.py](paper/make_figs.py)) |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation
