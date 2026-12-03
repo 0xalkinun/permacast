@@ -388,6 +388,7 @@ def generate(
     max_words: int | None = None,
     encode: str = 'auto',
     sym_bits: int | None = None,
+    icg: bool = False,
 ) -> dict:
     if voltage not in RULES:
         raise ValueError(f'unsupported voltage {voltage!r}, expected 3p3 or 5p0')
@@ -1061,13 +1062,41 @@ def generate(
         '  reg cen_q;',
         f'  reg [{row_w - 1}:0] row_q;',
         *([] if mux_w == 0 else [f'  reg [{mux_w - 1}:0] col_q;']),
-        '  always @(posedge clk) begin',
-        '    cen_q <= cen;',
-        '    if (!cen) begin',
-        f'      row_q <= addr[{addr_w - 1}:{mux_w}];',
-        *([] if mux_w == 0 else [f'      col_q <= addr[{mux_w - 1}:0];']),
-        '    end',
-        '  end',
+        *(
+            [
+                '`ifdef SYNTHESIS',
+                '  // Per-bank foundry ICG clock gating: freeze addr & output FF clock trees on idle cycles.',
+                '  wire clk_addr, clk_q;',
+                '  wire cen_n = !cen;',
+                '  wire cen_q_n = !cen_q;',
+                '  gf180mcu_fd_sc_mcu7t5v0__icgtp_4 u_icg_addr (.CLK(clk), .E(cen_n),   .TE(1\'b0), .Q(clk_addr));',
+                '  gf180mcu_fd_sc_mcu7t5v0__icgtp_4 u_icg_q    (.CLK(clk), .E(cen_q_n), .TE(1\'b0), .Q(clk_q));',
+                '  always @(posedge clk) cen_q <= cen;',
+                '  always @(posedge clk_addr) begin',
+                f'    row_q <= addr[{addr_w - 1}:{mux_w}];',
+                *([] if mux_w == 0 else [f'    col_q <= addr[{mux_w - 1}:0];']),
+                '  end',
+                '`else',
+                '  always @(posedge clk) begin',
+                '    cen_q <= cen;',
+                '    if (!cen) begin',
+                f'      row_q <= addr[{addr_w - 1}:{mux_w}];',
+                *([] if mux_w == 0 else [f'      col_q <= addr[{mux_w - 1}:0];']),
+                '    end',
+                '  end',
+                '`endif',
+            ]
+            if icg else
+            [
+                '  always @(posedge clk) begin',
+                '    cen_q <= cen;',
+                '    if (!cen) begin',
+                f'      row_q <= addr[{addr_w - 1}:{mux_w}];',
+                *([] if mux_w == 0 else [f'      col_q <= addr[{mux_w - 1}:0];']),
+                '    end',
+                '  end',
+            ]
+        ),
         '  wire pre_b;',
         '  wire eval_en;',
         f'  wire [{rows - 1}:0] wl;',
@@ -1125,15 +1154,41 @@ def generate(
     v_lines += [
         f'  reg [{word_bits - 1}:0] q_raw;',
         '  integer b;',
-        '  always @(posedge clk) begin',
-        '    if (!cen_q) begin',
-        f'      for (b = 0; b < {word_bits}; b = b + 1)',
         *(
-            ['        q_raw[b] <= bl_dec[b];'] if mux_w == 0
-            else [f'        q_raw[b] <= bl_dec[b * {col_mux} + col_q];']
+            [
+                '`ifdef SYNTHESIS',
+                '  always @(posedge clk_q) begin',
+                f'    for (b = 0; b < {word_bits}; b = b + 1)',
+                *(
+                    ['      q_raw[b] <= bl_dec[b];'] if mux_w == 0
+                    else [f'      q_raw[b] <= bl_dec[b * {col_mux} + col_q];']
+                ),
+                '  end',
+                '`else',
+                '  always @(posedge clk) begin',
+                '    if (!cen_q) begin',
+                f'      for (b = 0; b < {word_bits}; b = b + 1)',
+                *(
+                    ['        q_raw[b] <= bl_dec[b];'] if mux_w == 0
+                    else [f'        q_raw[b] <= bl_dec[b * {col_mux} + col_q];']
+                ),
+                '    end',
+                '  end',
+                '`endif',
+            ]
+            if icg else
+            [
+                '  always @(posedge clk) begin',
+                '    if (!cen_q) begin',
+                f'      for (b = 0; b < {word_bits}; b = b + 1)',
+                *(
+                    ['        q_raw[b] <= bl_dec[b];'] if mux_w == 0
+                    else [f'        q_raw[b] <= bl_dec[b * {col_mux} + col_q];']
+                ),
+                '    end',
+                '  end',
+            ]
         ),
-        '    end',
-        '  end',
     ]
     if enc_info['dec_lut'] is not None:
         sk = enc_info['sym_bits']
@@ -1258,10 +1313,12 @@ def main() -> None:
                     help='Transistor-minimal ROM encoding (default: auto)')
     ap.add_argument('--sym-bits', type=int, default=None,
                     help='Element bitwidth for bijective symbol encoding (e.g. 2, 3, 4)')
+    ap.add_argument('--icg', action='store_true',
+                    help='Insert per-bank foundry ICG clock gating (icgtp_4) on addr & output FFs')
     args = ap.parse_args()
     m = generate(args.hex_file, args.out, name=args.name, voltage=args.voltage,
                  width=args.width, col_mux=args.col_mux, max_words=args.max_words,
-                 encode=args.encode, sym_bits=args.sym_bits)
+                 encode=args.encode, sym_bits=args.sym_bits, icg=args.icg)
     tt = m['spice_bsim3']['tt']
     ss = m['spice_bsim3']['ss']
     print(f"{m['macro']} ({m['voltage']}V, N_PRE={m['n_pre_fingers']}, RD={m['latency_cycles']}, enc={m['encoding']}): "

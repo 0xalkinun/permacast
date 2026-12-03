@@ -223,17 +223,18 @@ def fig4_crossover_and_energy():
     ax1.legend(loc='lower right', fontsize=6.2, frameon=True, framealpha=0.94)
 
     # Panel (b): Driving full-chip energy breakdown & substrate comparison (uJ/frame)
-    labels = ['RTX 3090\n(1-str)', 'i7-12700KF\n(1-core)', 'GF180 5V\n(QAT -86%)', 'GF180 3.3V\n(QAT -86%)', 'RTX 3090\n(1024-str)']
+    labels = ['RTX 3090\n1-str', 'i7-12700\n1-core', 'GF180\n5V QAT', 'GF180\n3.3V QAT', 'GF180\n3.3V+ICG', 'RTX 3090\n1024-str']
     x = np.arange(len(labels))
 
-    top_vals   = np.array([0,     0,     147.8, 147.8*0.4356, 0])
-    per_vals   = np.array([0,     0,     110.4, 110.4*0.4356, 0])
-    sram_vals  = np.array([0,     0,      53.6,  53.6*0.4356, 0])
-    rom_vals   = np.array([0,     0,      16.8,  16.8/2.84,   0])
-    base_vals  = np.array([4250,  420.5,   0,     0,          54.3])
+    per_icg_5v = 110.4 - 59.91  # measured 7.09x standby drop on 6x 768Kb banks
+    top_vals   = np.array([0,     0,     147.8, 147.8*0.4356, 147.8*0.4356, 0])
+    per_vals   = np.array([0,     0,     110.4, 110.4*0.4356, per_icg_5v*0.4356, 0])
+    sram_vals  = np.array([0,     0,      53.6,  53.6*0.4356,  53.6*0.4356, 0])
+    rom_vals   = np.array([0,     0,      16.8,  16.8/2.84,    16.8/2.84,   0])
+    base_vals  = np.array([4250,  420.5,   0,     0,            0,          54.3])
 
     w = 0.56
-    ax2.bar(x, base_vals, w, color=[C_GRAY, C_YELLOW, C_GRAY, C_GRAY, C_SKY], edgecolor='#333', lw=0.6)
+    ax2.bar(x, base_vals, w, color=[C_GRAY, C_YELLOW, C_GRAY, C_GRAY, C_GRAY, C_SKY], edgecolor='#333', lw=0.6)
     ax2.bar(x, rom_vals,  w, color=C_GREEN, edgecolor='#333', lw=0.6, label='1T ROM array (5.1%!)')
     ax2.bar(x, sram_vals, w, bottom=rom_vals, color=C_PURPLE, edgecolor='#333', lw=0.6, label='Foundry SRAMs')
     ax2.bar(x, per_vals,  w, bottom=rom_vals+sram_vals, color=C_ORANGE, edgecolor='#333', lw=0.6, label='Bank periph/CTS')
@@ -242,14 +243,14 @@ def fig4_crossover_and_energy():
     ax2.set_yscale('log')
     ax2.set_ylim(2.5, 16000)
     ax2.set_xticks(x)
-    ax2.set_xticklabels(labels, fontsize=7.0)
+    ax2.set_xticklabels(labels, fontsize=6.5)
     ax2.set_ylabel('Energy per Frame (µJ, log)')
     ax2.set_title('(b) Driving (4.12 Mb) Energy Roofline')
-    totals = [4250, 420.5, 328.6, 141.7, 54.3]
+    totals = [4250, 420.5, 328.6, 141.7, 115.6, 54.3]
     for xi, tv in zip(x, totals):
         txt = f'{tv/1000:.2f} mJ' if tv >= 1000 else f'{tv:.1f} µJ'
-        ax2.text(xi, tv * 1.22, txt, ha='center', va='bottom', fontsize=6.9, fontweight='bold')
-    ax2.legend(loc='upper right', fontsize=6.2, frameon=True, framealpha=0.94)
+        ax2.text(xi, tv * 1.22, txt, ha='center', va='bottom', fontsize=6.5, fontweight='bold')
+    ax2.legend(loc='upper right', fontsize=6.0, frameon=True, framealpha=0.94)
 
     fig.tight_layout(w_pad=1.5)
     save(fig, 'fig4_crossover_energy')

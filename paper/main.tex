@@ -30,7 +30,7 @@ Extreme transistor deletion ($>78\%$) exposes an unexpected physical DRC couplin
 
 We tapeout-harden five 130\,nm IHP SG13G2 logic-ROM dies ($0.132$--$0.268\,\text{mm}^2$, 0\,DRC/0\,LVS, 75--633\,nJ/step---beating a 1,024-stream 8\,nm RTX\,3090 by \textbf{35--97$\times$}) and full 12.92\,$\text{mm}^2$ 180\,nm GF180MCU megabit mask-ROM dies verified bit-exact over post-layout 115200-baud UART gate-level simulation.
 Mapping the open-PDK crossover from $1\,\text{Kb}$ to $4\,\text{Mb}$ establishes exact boundaries between synthesized logic-ROM ($\le 48$--$64\,\text{Kb}$ dense, $\le 256$--$512\,\text{Kb}$ sparse), 1T mask-ROM ($30.2$--$54.5\times$ denser than foundry SRAM at $4\,\text{Mb}$), and SRAM.
-Finally, we report a radically honest five-substrate energy roofline showing both where fixed-function silicon wins decisively and where 5.0\,V rail voltage and ungated clock trees ($62\%$ of post-QAT chip energy) leave batched 8\,nm Tensor Cores ahead.
+Finally, we report a radically honest five-substrate energy roofline showing both where fixed-function silicon wins decisively and how closing the post-QAT ungated clock-tree bottleneck via per-bank foundry ICG gating and CTS root sizing cuts 768\,Kb ROM bank standby power \textbf{7.09$\times$} ($12.20 \to 1.72\,\text{mW}$) while shrinking stdcell area $-16.8\%$, bringing 3.3\,V Driving energy to \textbf{115.6\,$\mu$J/frame} ($3.64\times$ better than 1-core CPU and within $2.13\times$ of a 1,024-stream 8\,nm RTX\,3090).
 \end{abstract}
 
 \maketitle
@@ -59,8 +59,8 @@ Across three qualitatively different benchmarks---TinyStories language modeling~
   We map the empirical area crossover across $1\,\text{Kb} \to 4\,\text{Mb}$ between synthesized standard-cell logic-ROM, 1T mask-ROM, and foundry SRAM on \texttt{gf180mcuD}.
   We physically harden five 130\,nm IHP SG13G2 logic-ROM dies (0\,DRC/0\,LVS/bit-exact GL-sim) and full $12.92\,\text{mm}^2$ 180\,nm GF180MCU megabit dies (visualizing physical transistor deletion directly in the GDSII render, Figure~\ref{fig:dieshot}) verified bit-exact over 115200-baud UART gate-level simulation.
 
-  \item \textbf{Radically Honest Five-Substrate Roofline (\S\ref{sec:roofline}):}
-  We compare measured AVX-VNNI CPU (RAPL), 1-stream and 1,024-stream RTX\,3090 GPU (NVML), ECP5/Kintex-7 FPGAs, 130\,nm logic-ROM ASICs, and 180\,nm 1T mask-ROM ASICs---reporting both our decisive wins and the exact physical limits (5.0\,V $V^2$ tax and ungated CTS clock trees accounting for $62\%$ of post-QAT chip energy).
+  \item \textbf{Radically Honest Five-Substrate Roofline \& ICG Closure (\S\ref{sec:roofline}):}
+  We compare measured AVX-VNNI CPU (RAPL), 1-stream and 1,024-stream RTX\,3090 GPU (NVML), ECP5/Kintex-7 FPGAs, 130\,nm logic-ROM ASICs, and 180\,nm 1T mask-ROM ASICs---reporting both our decisive wins and exact physical limits, and demonstrating how per-bank foundry ICG gating plus CTS root sizing (\texttt{--icg}) eliminates $85.9\%$ of idle ROM-bank clock power ($12.20 \to 1.72\,\text{mW}$) at $-16.8\%$ smaller stdcell area.
 \end{enumerate}
 
 \begin{figure*}[t]
@@ -231,7 +231,7 @@ At $4\,\text{Mb}$, logic-ROM synthesis runs out of memory while 1T mask-ROM occu
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{figs/fig4_crossover_energy.pdf}
-  \caption{(a) Open-PDK area crossover on \texttt{gf180mcuD} ($1\,\text{Kb} \to 4\,\text{Mb}$). (b) Activity-exact Driving ($4.12\,\text{Mb}$) energy roofline across substrates: Transistor-Deletion QAT collapses 1T ROM array energy to $16.8\,\mu\text{J}$ ($5.1\%$), exposing ungated clock trees ($62\%$) as the next bottleneck.}
+  \caption{(a) Open-PDK area crossover on \texttt{gf180mcuD} ($1\,\text{Kb} \to 4\,\text{Mb}$). (b) Activity-exact Driving ($4.12\,\text{Mb}$) energy roofline across substrates: Transistor-Deletion QAT collapses 1T ROM array energy to $16.8\,\mu\text{J}$ ($5.1\%$), and per-bank ICG + \texttt{clkbuf\_4} CTS root sizing cuts 6-bank idle energy $7.09\times$, reaching $115.6\,\mu\text{J}$ at 3.3\,V.}
   \label{fig:crossover}
 \end{figure}
 
@@ -284,12 +284,38 @@ Language (\texttt{--encode}) & 34,057 & 194.7\,$\mu$J & 132.8\,$\mu$J & 84.2\,$\
 \end{tabular}
 \end{table*}
 
-\subsection{Activity-Exact Energy Breakdown \& Bottleneck Shift}
+\subsection{Activity-Exact Energy Breakdown \& Closing the Clock-Tree Bottleneck}
 Standard OpenSTA default toggle-rate reporting severely overestimates ROM bank power ($>100\,\text{mW}$/bank) by assuming all 512 wordlines switch simultaneously every clock cycle.
 Instead, we combine (i) exact 1-step Verilator RTL read/write counters per bank and SRAM, (ii) RC-extracted OpenSTA standby and active periphery power on all 27 hardened banks, (iii) direct BSIM3 5.0\,V and 3.3\,V ROM array energies, and (iv) official PDK Liberty SRAM energies ($841$--$1{,}017\,\text{pJ}$/access).
 
-Table~\ref{tab:gf180} and Figure~\ref{fig:crossover}(b) reveal an important architectural bottleneck shift: on Driving, Transistor-Deletion QAT collapses the entire 4.12\,Mbit ROM array energy $\sim 9\times$ (from $\sim 150\,\mu\text{J}$ unencoded down to \textbf{16.8\,$\mu$J/frame}, or just \textbf{5.1\%} of total chip energy---smaller than its 12 tiny activation SRAMs at $53.6\,\mu\text{J}$!).
-Once ROM bitline energy is solved, \textbf{ungated CTS and ROM-bank clock trees} account for $\sim 62\%$ of total chip energy ($147.8\,\mu\text{J}$ top logic + $110.4\,\mu\text{J}$ bank periphery ticking even while 8 of 9 banks are idle), identifying per-bank ICG clock gating as the next highest-leverage optimization.
+Table~\ref{tab:gf180} and Figure~\ref{fig:crossover}(b) reveal a classic Amdahl bottleneck shift: on Driving, Transistor-Deletion QAT collapses the entire 4.12\,Mbit ROM array energy $\sim 9\times$ (from $\sim 150\,\mu\text{J}$ unencoded down to \textbf{16.8\,$\mu$J/frame}, or just \textbf{5.1\%} of total chip energy---smaller than its 12 tiny activation SRAMs at $53.6\,\mu\text{J}$!).
+Once ROM bitline energy is solved, \textbf{ungated CTS and ROM-bank clock trees} dominate at $\sim 62\%$ of total chip energy ($147.8\,\mu\text{J}$ top logic + $110.4\,\mu\text{J}$ bank periphery ticking even while 8 of 9 banks are idle).
+
+\paragraph{Per-Bank Foundry ICG \& Upstream CTS Latency-Balancing Trap.}
+We close this bank-standby bottleneck directly in \texttt{boards/gf180\_rom.py} (\texttt{--icg}) by gating \texttt{clk\_addr} ($E=\neg\texttt{cen}$) and \texttt{clk\_q} ($E=\neg\texttt{cen\_q}$) with two official \texttt{gf180mcu\_fd\_sc\_mcu7t5v0\_\_icgtp\_4} cells, simultaneously deleting 192 redundant output hold-muxes.
+Hardening \texttt{rom\_mat\_b0} (768\,Kb Driving QAT bank, Table~\ref{tab:icg}) uncovers a subtle physical-design pitfall:
+\begin{itemize}
+  \item \emph{Naive ICG with default CTS (\texttt{clkbuf\_16}):} cuts standby power by only $2.35\times$ ($12.20 \to 5.19\,\text{mW}$) despite reducing sequential power $450\times$ ($5.96\,\text{mW} \to 15.0\,\mu\text{W}$), because OpenROAD TritonCTS's latency balancer (\texttt{CTS-0033}) inserts 36 always-switching \texttt{clkbuf\_16} delay buffers \emph{upstream} of the ICGs ($4.32\,\text{mW} = 83\%$ of remaining standby!) to match the 5-level \texttt{clk\_q} register tree.
+  \item \emph{ICG + \texttt{clkbuf\_4} CTS root sizing:} sizing the bank root/tree buffers to \texttt{clkbuf\_4} collapses standby power \textbf{7.09$\times$} ($12.20 \to \mathbf{1.72\,\text{mW}}$, $-85.9\%$), shrinks bank stdcell area \textbf{$-16.8\%$} ($145{,}882 \to 121{,}377\,\mu\text{m}^2$, $52.0\% \to 43.2\%$ util), \emph{improves} setup slack ($+9.78 \to +10.10\,\text{ns}$ \texttt{nom\_tt}, $+4.55 \to +4.81\,\text{ns}$ \texttt{max\_ss}), and closes \textbf{0 non-density KLayout DRC, 0 Antenna, 0 setup/hold violations across all 9 corners}, and \textbf{4,096/4,096 bit-exact GL-sim + idle-hold checks}.
+\end{itemize}
+Applying this measured $7.09\times$ standby drop to Driving QAT's $6\times 768\,\text{Kb}$ banks alone cuts their idle energy $69.75 \to 9.83\,\mu\text{J}$ ($-59.9\,\mu\text{J}$/frame), lowering full-chip Driving QAT to \textbf{268.7\,$\mu$J/frame} @ 5.0\,V ($1.57\times$ better than 1-core CPU, $15.8\times$ better than 1-stream RTX\,3090) and \textbf{115.6\,$\mu$J/frame} @ 3.3\,V ($3.64\times$ better than CPU, within \textbf{2.13$\times$} of a 1,024-stream 8\,nm RTX\,3090).
+
+\begin{table}[t]
+\centering
+\caption{Hardened 768\,Kb \texttt{rom\_mat\_b0} (Driving QAT, 30\,MHz 5.0\,V \texttt{nom\_tt}, 0 setup/hold viols all 9 corners, 4,096/4,096 GL-sim).}
+\label{tab:icg}
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Bank Variant & StdCell ($\mu\text{m}^2$) & Util & \texttt{nom\_tt}/\texttt{ss} Slack & Standby (\texttt{cen=1}) \\
+\midrule
+Ungated (\texttt{clkbuf\_16}) & 145,882 & 52.0\% & $+9.78/+4.55$\,ns & 12.20\,mW (1.00$\times$) \\
+\texttt{--icg} (default \texttt{clkbuf\_16}) & 135,672 (-7.0\%) & 48.3\% & $+10.02/+4.69$\,ns & 5.19\,mW (2.35$\times\downarrow$) \\
+\texttt{--icg} + \texttt{clkbuf\_4} root & \textbf{121,377 (-16.8\%)} & \textbf{43.2\%} & \textbf{$+10.10/+4.81$\,ns} & \textbf{1.72\,mW (7.09$\times\downarrow$)} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Honest Five-Substrate Roofline}
 \label{sec:roofline}
@@ -297,7 +323,7 @@ A core principle of Permacast is reporting every regime truthfully, including ev
 \begin{itemize}
   \item \textbf{Single-stream latency \& energy (180\,nm GF180 vs. CPU/GPU):} Even on a 20-year-old 180\,nm 5.0\,V node with zero external RAM/flash, all three chips ($281$--$473\,\mu\text{J}$) match or beat 1-core AVX-VNNI i7-12700KF ($0.99$--$1.36\times$) and decisively beat 1-stream RTX\,3090 ($13.9$--$15.4\times$). At 3.3\,V thin-oxide ($116$--$199\,\mu\text{J}$), GF180 beats 1-core CPU by \textbf{2.35--3.28$\times$} and 1-stream RTX\,3090 by \textbf{32.9--37.2$\times$}.
   \item \textbf{Ultra-edge ($\le 16\,\text{Kb}$, 130\,nm IHP SG13G2):} Hardened logic-ROM ASICs ($75$--$633\,\text{nJ}$) beat 1-core CPU by \textbf{46--222$\times$} and beat even the \textbf{1,024-stream 8\,nm RTX\,3090 by 35--97$\times$}.
-  \item \textbf{Batched throughput (where 180\,nm 5.0\,V \& FPGAs lose):} At 1,024 concurrent streams, Ampere INT8 Tensor Cores amortize board power down to $52.5$--$84.1\,\mu\text{J}$ ($4\,\text{Mb}$ tier) and $141$--$199\,\mu\text{J}$ ($24\,\text{Mb}$ tier), beating our 180\,nm 5.0\,V dies by $5.1$--$5.7\times$ purely due to the $(5.0/1.0)^2 = 25\times$ $CV^2$ supply penalty (narrowing to $2.16$--$2.47\times$ at 3.3\,V, and projected $\sim 1.5\times$ with per-bank ICG clock gating).
+  \item \textbf{Batched throughput (where 180\,nm 5.0\,V \& FPGAs lose):} At 1,024 concurrent streams, Ampere INT8 Tensor Cores amortize board power down to $52.5$--$84.1\,\mu\text{J}$ ($4\,\text{Mb}$ tier) and $141$--$199\,\mu\text{J}$ ($24\,\text{Mb}$ tier), beating our ungated 180\,nm 5.0\,V dies by $5.1$--$5.7\times$ purely due to the $(5.0/1.0)^2 = 25\times$ $CV^2$ supply penalty---narrowing to $2.13\times$ on Driving at 3.3\,V with per-bank \texttt{--icg} ($115.6$ vs. $54.3\,\mu\text{J}$).
   \item \textbf{Mid-tier FPGAs (ECP5-85F \& Kintex-7 XC7K480T):} Real \texttt{nextpnr-ecp5} builds reach $14{,}782$--$44{,}153\,\text{steps/s}$ on a \$15 ECP5-85F ($1{,}029\times$ real-time driving). On 28\,nm Kintex-7 ($24\,\text{Mb}$ tier), Yosys synthesis at $512\times 64\times 8$ ($4{,}096\,\text{MACs/tick}$, $55$--$60\%$ LUTs, $71$--$76\%$ \texttt{RAMB36E1}) achieves $3{,}060$--$3{,}561\,\text{ticks/step}$, projecting $42.1$--$49.0\text{k}\,\text{steps/s}$ at 150\,MHz ($2.48$--$3.01\times$ faster than 1-core CPU and $1.96$--$3.04\times$ faster than 1-stream RTX\,3090). \emph{[Physical XC7K480T hardware Fmax and wall-power measurements will be added upon \texttt{YZCA-00338} board bring-up.]}
 \end{itemize}
 
@@ -316,5 +342,16 @@ All code, models, \texttt{ngspice} decks, and open-PDK layout generators are pub
 
 \bibliographystyle{ACM-Reference-Format}
 \bibliography{refs}
+
+\appendix
+\section{Artifact Availability \& Reproducibility}
+All Permacast source files, pretrained bit-exact \texttt{.pc} checkpoints, open-PDK generators, and plotting scripts are publicly available in the \texttt{0xalkinun/permacast} repository under a permissive license:
+\begin{itemize}
+  \item \textbf{Bit-exact verification suite:} \texttt{python3 test.py} validates \texttt{ref.py}, \texttt{cpu.c}, \texttt{gpu.py}, \texttt{compile.py} (both standard and \texttt{--macros}/\texttt{--tiny} Verilog), and Verilator RTL across all 15 \texttt{SPEC.md} operations.
+  \item \textbf{Software \& energy baselines:} \texttt{python3 bench.py --energy --seconds 3.0 models/*.pc} reproduces all AVX-VNNI CPU (Intel RAPL) and CUDA GPU (NVML 1-stream and 1,024-stream) latency, throughput, and J/step measurements.
+  \item \textbf{Transistor-Deletion QAT:} \texttt{python3 train\_driving.py --nmos-reg 25.0} (and \texttt{train\_chess.py}, \texttt{train\_stories.py}) reproduces the 3-domain NMOS-deletion sweeps.
+  \item \textbf{GF180MCU 1T Mask-ROM \& full-chip GDSII:} \texttt{python3 boards/gf180\_chip.py models/driving-gf180-qat.pc -o out/gf180\_driving\_qat --max-bank-bits 786432 --encode auto --icg} generates all segmented-Poly2 1T ROM banks, BSIM3-calibrated Liberty views, SPICE netlists, and LibreLane 3.0.17 configs.
+  \item \textbf{Paper figures:} \texttt{python3 paper/make\_figs.py} regenerates Figures~\ref{fig:bsim3}--\ref{fig:crossover} directly from measured data in \texttt{BENCH.md} and \texttt{GOLF.md}.
+\end{itemize}
 
 \end{document}

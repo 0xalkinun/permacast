@@ -220,6 +220,7 @@ def build_rom_banks(
     max_bank_bits: int = 393216,
     col_mux_override: int | None = None,
     encode: str = 'auto',
+    icg: bool = False,
 ) -> tuple[list[dict], Path]:
     """Slice each ROM in macros.json into power-of-two-addressed 1T NOR Mask-ROM
     banks via boards/gf180_rom.py and emit permacast_gf180_roms.v."""
@@ -270,7 +271,7 @@ def build_rom_banks(
                         break
             sym_bits = rs.get('elem_bits')
             meta = gen_rom(ch_hex, bdir, name=bname, voltage=voltage, width=width, col_mux=cm,
-                           encode=encode, sym_bits=sym_bits)
+                           encode=encode, sym_bits=sym_bits, icg=icg)
             meta['parent_rom'] = rname
             meta['bank_index'] = bi
             meta['instance'] = f'u_chip.model.u_{short}.u_b{bi}'
@@ -711,6 +712,15 @@ def emit_librelane_configs(
             RUN_HEURISTIC_DIODE_INSERTION=True,
             GRT_ALLOW_CONGESTION=False,
         )
+        if summary.get('icg'):
+            # Size root clock buffers to clkbuf_4 so upstream CTS latency-balancing
+            # delay chains don't waste standby power ahead of per-bank ICG cells.
+            cfg['CTS_ROOT_BUFFER'] = 'gf180mcu_fd_sc_mcu7t5v0__clkbuf_4'
+            cfg['CTS_CLK_BUFFERS'] = [
+                'gf180mcu_fd_sc_mcu7t5v0__clkbuf_2',
+                'gf180mcu_fd_sc_mcu7t5v0__clkbuf_4',
+                'gf180mcu_fd_sc_mcu7t5v0__clkbuf_8',
+            ]
         cpath = bdir / 'librelane_config.json'
         cpath.write_text(json.dumps(cfg, indent=2) + '\n')
         bank_cfgs.append(str(cpath))
@@ -828,6 +838,7 @@ def assemble(
     divide: int | None = None,
     emit_librelane: bool = True,
     encode: str = 'auto',
+    icg: bool = False,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     rtl_dir = out_dir / 'rtl'
@@ -842,7 +853,7 @@ def assemble(
     manifest = json.loads(files['macros.json'])
 
     rom_banks, rom_wrap = build_rom_banks(
-        manifest['roms'], rtl_dir, out_dir, voltage=voltage, max_bank_bits=max_bank_bits, encode=encode
+        manifest['roms'], rtl_dir, out_dir, voltage=voltage, max_bank_bits=max_bank_bits, encode=encode, icg=icg
     )
     sram_wrap = out_dir / 'permacast_gf180_srams.v'
     sram_plans = emit_sram_wrapper(manifest['srams'], sram_wrap)
@@ -861,6 +872,7 @@ def assemble(
         io=manifest['io'],
         voltage=voltage,
         encode=encode,
+        icg=icg,
         clock_period_ns=clock_period,
         uart_divide=divide,
         rom_banks=len(rom_banks),
@@ -958,6 +970,8 @@ def main() -> None:
     ap.add_argument('--divide', type=int, default=None, help='UART clock divider (default: 115200 baud at clock-period)')
     ap.add_argument('--encode', choices=('auto', 'none', 'col', 'sym'), default='auto',
                     help='Transistor-minimal 1T Mask-ROM encoding (default: auto)')
+    ap.add_argument('--icg', action='store_true',
+                    help='Insert per-bank foundry ICG clock gates + clkbuf_4 CTS root sizing')
     ap.add_argument('--no-librelane', action='store_true', help='Skip LibreLane hierarchical config emission')
     ap.add_argument('--refine-m4-obs', action='store_true', help='Refine hardened ROM bank LEF OBS Metal4 from GDS (requires klayout.db)')
     args = ap.parse_args()
@@ -970,7 +984,7 @@ def main() -> None:
     s = assemble(args.model, args.out, matrix=args.matrix, vector=args.vector,
                  voltage=args.voltage, max_bank_bits=args.max_bank_bits,
                  clock_period=args.clock_period, divide=args.divide,
-                 emit_librelane=not args.no_librelane, encode=args.encode)
+                 emit_librelane=not args.no_librelane, encode=args.encode, icg=args.icg)
     print(f"{s['model']} ({s['voltage']}V, {s['lanes']['matrix']}x{s['lanes']['vector']}, {1000/s['clock_period_ns']:.1f} MHz, DIVIDE={s['uart_divide']}, enc={s['encode']}):")
     print(f"  ROM  : {s['rom_banks']} banks, {s['rom_bits']:,} bits, {s['rom_area_mm2']:.3f} mm^2 raw array")
     print(f"  NMOS : {s['rom_nmos']:,} / {s['rom_total_bits']:,} ({100*s['rom_nmos']/max(s['rom_total_bits'],1):.1f}%, "
