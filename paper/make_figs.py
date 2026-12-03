@@ -1,18 +1,22 @@
-"""Generate publication-grade vector PDF (and preview PNG) figures for the Permacast paper.
+"""Generate publication-grade vector PDF figures for Paper 1.
 
 Every single number is traced directly to measured ngspice BSIM3 sweeps,
 LibreLane/OpenSTA post-layout reports, Yosys/ABC crossover runs, and
 NVML/RAPL benchmarks in BENCH.md and GOLF.md.
 """
+import argparse
 from pathlib import Path
 import numpy as np
+from PIL import Image
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 import matplotlib.ticker as ticker
 
 OUT = Path(__file__).parent / 'figs'
 OUT.mkdir(parents=True, exist_ok=True)
+SAVE_PREVIEW_PNG = False
 
 # Clean ACM/IEEE publication styling (Okabe-Ito colorblind-safe palette)
 plt.rcParams.update({
@@ -45,8 +49,126 @@ C_GRAY   = '#777777'
 
 def save(fig, stem: str):
     fig.savefig(OUT / f'{stem}.pdf')
-    fig.savefig(OUT / f'{stem}.png', dpi=220)
+    if SAVE_PREVIEW_PNG:
+        fig.savefig(OUT / f'{stem}.png', dpi=220)
     plt.close(fig)
+
+
+def prepare_clean_chess_die():
+    """Crop the dark text frame from boards/chess-gf180-die.png onto a matching white margin without resampling."""
+    src = Path(__file__).parent.parent / 'boards' / 'chess-gf180-die.png'
+    im = Image.open(src).convert('RGB').crop((20, 28, 840, 1175))
+    w, h = im.size  # 820 x 1147 (aspect 0.7149, matching stories/driving 0.7155)
+    pad_x, pad_y = 20, 28
+    canvas = Image.new('RGB', (w + 2 * pad_x, h + 2 * pad_y), (255, 255, 255))
+    canvas.paste(im, (pad_x, pad_y))
+    canvas.quantize(colors=64, method=Image.Quantize.FASTOCTREE).save(OUT / 'chess-gf180-die.png', optimize=True)
+
+
+def fig1_mechanism():
+    """2-panel co-design schematic: (a) 1T NOR asymmetry + segmented Poly2; (b) per-bank ICG + post-FF sym3."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.2, 3.0), gridspec_kw={'width_ratios': [1.05, 1.0]})
+    fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.02, wspace=0.05)
+
+    # --- Panel (a): 1T NOR Mask-ROM Asymmetry & Segmented Poly2 ---
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 5.7)
+    ax1.axis('off')
+    ax1.set_title('(a) 1T NOR Cell Asymmetry & Segmented-Poly2 ANT.1 Fix', fontsize=8.8, pad=4)
+
+    # Top Metal3 Wordline Strap
+    ax1.plot([0.25, 5.45], [4.95, 4.95], color=C_BLUE, lw=3.0, solid_capstyle='butt')
+    ax1.plot([5.45, 9.75], [4.95, 4.95], color='#BBBBBB', lw=1.5, ls=':')
+    ax1.text(0.25, 5.26, 'Metal3 WL strap (trimmed after last populated block)', fontsize=6.7, color=C_BLUE, fontweight='bold')
+
+    # Well-tap block 0 (populated)
+    b0 = mpatches.FancyBboxPatch((0.25, 1.55), 5.35, 2.95, boxstyle='round,pad=0.06,rounding_size=0.14',
+                                 fc='#F7FAFC', ec='#8AA8C0', lw=1.0)
+    ax1.add_patch(b0)
+    ax1.text(2.92, 4.26, 'Tap Block b (T=16 cols, populated)', ha='center', va='center', fontsize=6.5, color=C_DARK, fontweight='bold')
+
+    # Segmented Poly2 inside block 0 + stitch via
+    ax1.plot([0.55, 5.25], [3.62, 3.62], color=C_ORANGE, lw=2.3)
+    ax1.plot([5.25, 5.25], [3.62, 4.95], color=C_DARK, lw=1.1)
+    ax1.plot(5.25, 4.95, 'o', color=C_BLUE, ms=4.2)
+    ax1.plot(5.25, 3.62, 's', color=C_ORANGE, ms=3.8)
+    ax1.text(2.85, 3.86, 'Poly2 seg (12.2 µm → ANT.1 ≤ 33.9)', ha='center', fontsize=6.1, color=C_ORANGE, fontweight='bold')
+
+    # Bit = 0 cell (NMOS present)
+    c0 = mpatches.FancyBboxPatch((0.48, 1.76), 2.32, 1.58, boxstyle='round,pad=0.04,rounding_size=0.10',
+                                 fc='#FFF1E6', ec=C_ORANGE, lw=1.1)
+    ax1.add_patch(c0)
+    ax1.text(1.64, 3.08, 'bit = 0 (NMOS)', ha='center', fontsize=6.5, fontweight='bold', color=C_ORANGE)
+    ax1.text(1.64, 2.38, 'Pull-down to VSS\n+Cdrain, +Cgate\nDischarges BL', ha='center', va='center', fontsize=5.8, color='#444444')
+
+    # Bit = 1 cell (NMOS deleted)
+    c1 = mpatches.FancyBboxPatch((3.04, 1.76), 2.32, 1.58, boxstyle='round,pad=0.04,rounding_size=0.10',
+                                 fc='#E8F8F2', ec=C_GREEN, lw=1.1)
+    ax1.add_patch(c1)
+    ax1.text(4.20, 3.08, 'bit = 1 (Deleted)', ha='center', fontsize=6.5, fontweight='bold', color=C_GREEN)
+    ax1.text(4.20, 2.38, 'No diffusion/contact\n0 Cdrain, 0 Cgate\n0 BL discharge', ha='center', va='center', fontsize=5.8, color='#225544')
+
+    # Well-tap block 1 (all-1 empty block)
+    b1 = mpatches.FancyBboxPatch((5.95, 1.55), 3.80, 2.95, boxstyle='round,pad=0.06,rounding_size=0.14',
+                                 fc='#F4FBF8', ec=C_GREEN, lw=1.0, ls='--')
+    ax1.add_patch(b1)
+    ax1.text(7.85, 4.26, 'Tap Block b+1 (all-1)', ha='center', va='center', fontsize=6.5, color=C_GREEN, fontweight='bold')
+    ax1.text(7.85, 2.85, 'Poly2, Contact & Via\ncompletely omitted\n(0 µm² area cost)', ha='center', va='center', fontsize=6.4, color='#1D6F52', fontweight='bold')
+
+    # Bottom sym3 mapping bar
+    bar = mpatches.FancyBboxPatch((0.25, 0.16), 9.50, 1.12, boxstyle='round,pad=0.05,rounding_size=0.12',
+                                  fc='#F8F6FC', ec=C_PURPLE, lw=1.0)
+    ax1.add_patch(bar)
+    ax1.text(5.00, 0.96, 'sym3 Bijection + Differentiable Transistor-Deletion QAT (--nmos-reg)', ha='center', fontsize=6.5, fontweight='bold', color='#5A2A6E')
+    ax1.text(5.00, 0.45, '0 → 111 (0 NMOS)  |  {−1,+1,−2} → 1 NMOS  |  {+2,−3,+3} → 2 NMOS  |  −4 → 000 (3 NMOS)',
+             ha='center', fontsize=5.8, color=C_DARK)
+
+    # --- Panel (b): Per-Bank Foundry ICG + Post-Register sym3 Decode ---
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 5.7)
+    ax2.axis('off')
+    ax2.set_title('(b) Hardened 768 Kb Bank: Per-Bank ICG & Post-FF Decode', fontsize=8.8, pad=4)
+
+    def box(ax, x, y, w, h, title, sub, fc, ec, title_c=C_DARK, sub_c='#444444', lw=1.1):
+        p = mpatches.FancyBboxPatch((x, y), w, h, boxstyle='round,pad=0.05,rounding_size=0.12', fc=fc, ec=ec, lw=lw)
+        ax.add_patch(p)
+        ax.text(x + w/2, y + h*0.69, title, ha='center', va='center', fontsize=6.5, fontweight='bold', color=title_c)
+        ax.text(x + w/2, y + h*0.29, sub, ha='center', va='center', fontsize=5.7, color=sub_c)
+
+    # Top row: Clock tree & ICGs
+    box(ax2, 0.25, 3.82, 2.30, 1.22, 'clkbuf_4 root', 'CTS tree (avoids\nclkbuf_16 bloat)', '#EEF5FB', C_BLUE, C_BLUE)
+    box(ax2, 3.25, 3.82, 2.75, 1.22, 'icgtp_4 (addr)', 'E = ~cen\ngates clk_addr', '#FFF4E6', C_ORANGE, C_ORANGE)
+    box(ax2, 6.75, 3.82, 2.75, 1.22, 'icgtp_4 (out)', 'E = ~cen_q\ngates clk_q', '#FFF4E6', C_ORANGE, C_ORANGE)
+
+    # Arrows on clock tree (route second branch cleanly above icgtp_4 addr)
+    ax2.annotate('', xy=(3.19, 4.43), xytext=(2.61, 4.43), arrowprops=dict(arrowstyle='->', color=C_BLUE, lw=1.3))
+    ax2.plot([1.40, 1.40, 8.12], [5.09, 5.42, 5.42], color=C_BLUE, lw=1.2)
+    ax2.annotate('', xy=(8.12, 5.09), xytext=(8.12, 5.43), arrowprops=dict(arrowstyle='->', color=C_BLUE, lw=1.2))
+
+    # Bottom datapath row
+    box(ax2, 0.25, 1.60, 1.85, 1.42, 'addr_q', 'Reg addr\n& cen_q', '#F5F5F5', '#777777')
+    box(ax2, 2.55, 1.60, 2.65, 1.42, '1T NOR Array', 'Precharge-Eval\n(N_PRE=4, col_inv)', '#E8F8F2', C_GREEN, C_GREEN)
+    box(ax2, 5.65, 1.60, 1.85, 1.42, 'q_raw FFs', 'No hold-mux\n(−192 muxes)', '#F5F5F5', '#777777')
+    box(ax2, 7.90, 1.60, 1.85, 1.42, 'sym3 Dec', 'Post-FF LUT\n(0 timing hit)', '#F8F6FC', C_PURPLE, '#5A2A6E')
+
+    # Datapath arrows
+    for x0, x1 in [(2.15, 2.50), (5.25, 5.60), (7.55, 7.85)]:
+        ax2.annotate('', xy=(x1, 2.31), xytext=(x0, 2.31), arrowprops=dict(arrowstyle='->', color=C_DARK, lw=1.2))
+    # Gated clock drop-downs
+    ax2.annotate('', xy=(1.18, 3.08), xytext=(4.20, 3.77),
+                 arrowprops=dict(arrowstyle='->', color=C_ORANGE, lw=1.1, ls='--'))
+    ax2.annotate('', xy=(6.58, 3.08), xytext=(7.80, 3.77),
+                 arrowprops=dict(arrowstyle='->', color=C_ORANGE, lw=1.1, ls='--'))
+
+    # Impact banner at bottom
+    imp = mpatches.FancyBboxPatch((0.25, 0.16), 9.50, 1.12, boxstyle='round,pad=0.05,rounding_size=0.12',
+                                  fc='#EDF7F2', ec=C_GREEN, lw=1.1)
+    ax2.add_patch(imp)
+    ax2.text(5.00, 0.96, 'Measured Post-PnR Impact on 768 Kb Bank (rom_mat_b0, 30 MHz 5.0V nom_tt)', ha='center', fontsize=6.4, fontweight='bold', color='#185C43')
+    ax2.text(5.00, 0.45, 'Standby: 12.20 → 1.72 mW (7.09×↓)  |  Area: −16.8%  |  9-bank: 104.9 → 32.2 µJ (3.26×↓)',
+             ha='center', fontsize=5.9, color=C_DARK)
+
+    save(fig, 'fig1_mechanism')
 
 
 def fig2_bsim3_asymmetry():
@@ -259,7 +381,13 @@ def fig4_crossover_and_energy():
 
 
 if __name__ == '__main__':
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--preview', action='store_true', help='Also emit preview PNGs beside PDFs')
+    args = ap.parse_args()
+    SAVE_PREVIEW_PNG = args.preview
+    prepare_clean_chess_die()
+    fig1_mechanism()
     fig2_bsim3_asymmetry()
     fig3_qat_pareto()
     fig4_crossover_and_energy()
-    print('Generated vector PDFs & preview PNGs in', OUT)
+    print('Generated vector PDFs in', OUT)

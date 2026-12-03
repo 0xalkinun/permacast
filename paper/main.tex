@@ -15,18 +15,17 @@
 }
 
 \begin{abstract}
-Single-stream neural inference is bottlenecked by moving static weights from memory rather than by arithmetic.
-Conventional neural accelerators pay for rewritable 6T SRAM or off-chip DRAM even when deployed weights are immutable for the lifetime of the device.
-We study ML-to-silicon-physics co-design for weight-frozen neural ASICs on mature open-source PDKs, evaluated end-to-end on \textbf{Permacast}---an open-source, 15-operation bit-exact integer IR and compilation testbed spanning three distinct domains: byte-level language modeling (TinyStories), zero-search chess (Lichess Stockfish), and 20\,Hz camera-to-trajectory highway driving (\texttt{comma2k19}).
+Single-stream neural inference is bottlenecked by fetching static weights from memory rather than by arithmetic, yet conventional accelerators still pay for rewritable 6T SRAM or off-chip DRAM when deployed weights are immutable.
+We present a physics-aware ML-to-silicon co-design flow for weight-frozen 1-transistor (1T) diffusion NOR mask-ROM neural ASICs, evaluated end-to-end on the open-source \textbf{Permacast} bit-exact integer compilation testbed across three domains: TinyStories language modeling, zero-search Lichess chess, and 20\,Hz \texttt{comma2k19} highway driving.
 
-Our central insight is \emph{physical weight asymmetry}: in a 1-transistor diffusion-programmed NOR mask-ROM, storing a \texttt{1} omits the NMOS pull-down transistor entirely (zero drain/gate capacitance, zero bitline discharge), whereas storing a \texttt{0} instantiates a transistor, producing a superlinear bitline energy law $E \propto p_0(C_{\mathrm{M2}} + p_0 R C_{\mathrm{drain}})V_{\mathrm{DD}}^2$.
-Direct \texttt{ngspice} 42 BSIM3 simulations across 5.0\,V thick-oxide and 3.3\,V thin-oxide GF180MCU models reveal a \emph{naive sparsity trap}: conventional zero-pushing weight sparsity \emph{worsens} 1T NOR mask-ROM energy by \textbf{+44--81\%} because two's-complement zero maximizes NMOS count.
-Co-designing lossless bijective symbol and polarity encoding (\texttt{--encode auto}) with a differentiable \emph{Transistor-Deletion QAT} penalty (\texttt{--nmos-reg}) deletes \textbf{51--91\%} of physical NMOS transistors from the silicon mask and cuts 5.0\,V array energy \textbf{2.65--15.5$\times$} (up to \textbf{125$\times$} at 3.3\,V) while matching or improving held-out task quality across all three domains---improving highway driving error from 51.6\,cm to \textbf{48.2\,cm} MAE while deleting \textbf{86.1\%} of physical ROM transistors.
-Extreme transistor deletion ($>78\%$) exposes an unexpected physical DRC coupling: plasma antenna failure (\texttt{ANT.1}) on ultra-sparse continuous Poly2 wordlines, which we resolve at $0\,\mu\text{m}^2$ area cost via per-block segmented Poly2 and trimmed Metal3 straps.
+In a 1T diffusion NOR mask-ROM, storing \texttt{1} omits the NMOS pull-down entirely (zero drain/gate capacitance, zero bitline discharge), whereas storing \texttt{0} instantiates a transistor, yielding a superlinear bitline energy law $E_{\mathrm{bl}}(p_0) \propto p_0(C_{\mathrm{M2}} + p_0 R C_{\mathrm{drain}})V_{\mathrm{DD}}^2$.
+Direct \texttt{ngspice} 42 BSIM3 simulations on GF180MCU expose a \emph{naive sparsity trap}: conventional zero-pushing sparsity \emph{worsens} 1T NOR energy by \textbf{+44--81\%} because two's-complement zero maximizes NMOS count.
+Co-designing lossless bijective symbol/polarity coding (\texttt{--encode auto}) with differentiable \emph{Transistor-Deletion QAT} (\texttt{--nmos-reg}) deletes \textbf{51--91\%} of physical NMOS transistors and cuts 5.0\,V array energy \textbf{2.65--15.5$\times$} (up to \textbf{125$\times$} at 3.3\,V) while matching or improving held-out quality---cutting driving error from 51.6\,cm to \textbf{48.2\,cm} MAE at \textbf{$-$86.1\%} NMOS.
+Extreme deletion ($>78\%$) exposes plasma antenna failure (\texttt{ANT.1}) on sparse Poly2 wordlines, which we bound to $33.9 \ll 200$ at $0\,\mu\text{m}^2$ via per-block segmented Poly2.
 
-Mapping the open-PDK area crossover from $1\,\text{Kb}$ to $4\,\text{Mb}$ establishes exact boundaries between synthesized logic-ROM ($\le 48$--$64\,\text{Kb}$ dense, $\le 256$--$512\,\text{Kb}$ sparse), 1T mask-ROM ($30.2$--$54.5\times$ denser than foundry SRAM at $4\,\text{Mb}$), and SRAM.
-Straddling this crossover, we physically harden five 130\,nm IHP SG13G2 logic-ROM dies ($0.132$--$0.268\,\text{mm}^2$, 0\,DRC/0\,LVS, 75--633\,nJ/step---beating a 1,024-stream 8\,nm RTX\,3090 by \textbf{35--97$\times$}) and three complete $12.92\,\text{mm}^2$ 180\,nm GF180MCU megabit mask-ROM dies verified bit-exact over post-layout 115200-baud UART gate-level simulation.
-Finally, we report an honest energy roofline against measured AVX-VNNI CPU (Intel RAPL) and 1-stream/1,024-stream RTX\,3090 GPU (NVML) baselines, showing how closing the post-QAT ungated clock-tree bottleneck via per-bank foundry ICG gating and CTS root sizing (\texttt{--icg}) cuts 9-bank Driving periphery energy \textbf{3.26$\times$} ($104.9 \to 32.2\,\mu\text{J}$) at \textbf{47.1\,MHz} ($1{,}441\,\text{fps}$), bringing full-chip Driving energy to \textbf{243.2\,$\mu$J} at 5.0\,V and \textbf{104.5\,$\mu$J/frame} at 3.3\,V ($4.02\times$ better than 1-core CPU and within \textbf{1.92$\times$} of a 1,024-stream 8\,nm RTX\,3090).
+Mapping the open-PDK crossover ($1\,\text{Kb} \to 4\,\text{Mb}$) establishes exact boundaries between logic-ROM, 1T mask-ROM ($30.2$--$54.5\times$ denser than foundry SRAM at $4\,\text{Mb}$), and SRAM.
+We harden five 130\,nm IHP SG13G2 logic-ROM dies (0\,DRC/0\,LVS, 75--633\,nJ/step) and three $12.92\,\text{mm}^2$ 180\,nm GF180MCU megabit dies (bit-exact post-layout UART GL-sim).
+Closing the post-QAT idle bank clock-tree bottleneck via foundry ICG gating and \texttt{clkbuf\_4} CTS sizing cuts 9-bank Driving periphery energy \textbf{3.26$\times$} at \textbf{47.1\,MHz}, reaching \textbf{243.2\,$\mu$J} (5.0\,V) and \textbf{104.5\,$\mu$J/frame} (3.3\,V)---$4.02\times$ better than 1-core AVX-VNNI CPU (RAPL) and within \textbf{1.92$\times$} of a 1,024-stream 8\,nm RTX\,3090 (NVML).
 \end{abstract}
 
 \maketitle
@@ -69,7 +68,7 @@ Across three qualitatively different benchmarks---TinyStories language modeling~
   \end{subfigure}\hfill
   \begin{subfigure}[t]{0.31\linewidth}
     \centering
-    \includegraphics[height=5.9cm,keepaspectratio]{../boards/chess-gf180-die.png}
+    \includegraphics[height=5.9cm,keepaspectratio]{figs/chess-gf180-die.png}
     \caption{Chess (\texttt{chess-gf180}, 35.07\% top-1)}
   \end{subfigure}\hfill
   \begin{subfigure}[t]{0.31\linewidth}
@@ -129,8 +128,16 @@ Two specialized silicon modes target the two ends of the ROM crossover:
 \section{Physical Weight Asymmetry \& Transistor-Minimal Co-Design}
 \label{sec:codesign}
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figs/fig1_mechanism.pdf}
+  \caption{End-to-end physical co-design architecture. (a) 1T diffusion NOR cell asymmetry (\texttt{bit=1} deletes the NMOS pull-down), \texttt{sym3} weight-to-transistor bijection, and per-block segmented Poly2 ($T=16$ columns) bounding \texttt{ANT.1} $\le 33.9 \ll 200$ while omitting Poly2/contacts entirely on all-\texttt{1} blocks. (b) Hardened 768\,Kb bank microarchitecture: \texttt{clkbuf\_4} CTS root + two foundry \texttt{icgtp\_4} clock gates cut bank standby $7.09\times$ ($12.20 \to 1.72\,\text{mW}$) while post-register \texttt{sym3} decoding adds zero half-cycle timing impact.}
+  \Description{Two-panel architectural diagram showing 1T NOR cell asymmetry with segmented Poly2 on the left and the hardened 768 Kb bank with per-bank ICG and post-register sym3 decode on the right.}
+  \label{fig:mech}
+\end{figure*}
+
 \subsection{Superlinear Physics of 1T Diffusion NOR Mask-ROM}
-In a 1-transistor diffusion-programmed NOR mask-ROM (\texttt{boards/\allowbreak gf180\_rom.py}), every bitline is precharged high ($V_{\mathrm{DD}}$) by a 4-finger stacked PMOS strip (\texttt{N\_PRE = 4}) during \texttt{clk=1} and evaluated during \texttt{clk=0} when one decoded wordline pulses high.
+In a 1-transistor diffusion-programmed NOR mask-ROM (\texttt{boards/\allowbreak gf180\_rom.py}, Figure~\ref{fig:mech}(a)), every bitline is precharged high ($V_{\mathrm{DD}}$) by a 4-finger stacked PMOS strip (\texttt{N\_PRE = 4}) during \texttt{clk=1} and evaluated during \texttt{clk=0} when one decoded wordline pulses high.
 Unlike 6T SRAM---where storing \texttt{0} and \texttt{1} is physically symmetric---1T NOR mask-ROM is fundamentally asymmetric:
 \begin{itemize}
   \item Storing \texttt{1} omits the NMOS pull-down transistor (no active diffusion, no contact, zero drain capacitance $C_{\mathrm{drain}}$, zero gate capacitance $C_{\mathrm{gate}}$, and zero bitline discharge).
@@ -161,16 +168,23 @@ Consequently, applying conventional zero-pushing sparsity or L1/L0 pruning \emph
 
 To invert this polarity losslessly, \texttt{boards/\allowbreak gf180\_rom.py} \texttt{--encode auto} combines two hardware-minimal transforms per bank:
 \begin{enumerate}
-  \item \textbf{Frequency-optimal $k$-bit symbol bijection (\texttt{sym3}):} Maps the most frequent $k$-bit weight symbol (typically $0$) to \texttt{111} (0 NMOS), the next three most frequent symbols ($\pm 1$, etc.) to Hamming-weight-2 codes (\texttt{110, 101, 011}, 1 NMOS each), and the rarest symbol to \texttt{000}. Decoding is placed \emph{after} the bank's output flip-flops (\texttt{q\_raw}), adding \textbf{zero half-cycle precharge/\allowbreak evaluate timing penalty} and only $+3.8\%$ bank area.
+  \item \textbf{Frequency-optimal $k$-bit symbol bijection (\texttt{sym3}):} Counts $k$-bit weight symbols per bank and assigns the most frequent symbols to the fewest zero bits using complementary balanced codewords (\texttt{111}, \texttt{110}, \texttt{101}, \texttt{011}, \texttt{001}, \texttt{010}, \texttt{100}, \texttt{000}). For symmetric near-zero 3-bit weights $w \in \{-4,\dots,3\}$, this maps $w=0 \mapsto \texttt{111}$ (0 NMOS), $\{-1,+1,-2\} \mapsto \{\texttt{110},\texttt{101},\texttt{011}\}$ (1 NMOS), $\{+2,-3,+3\} \mapsto \{\texttt{001},\texttt{010},\texttt{100}\}$ (2 NMOS), and $-4 \mapsto \texttt{000}$ (3 NMOS). Decoding sits \emph{after} the bank's output flip-flops (\texttt{q\_raw}, Figure~\ref{fig:mech}(b)), adding \textbf{zero half-cycle precharge/\allowbreak evaluate timing penalty} and only $+3.8\%$ bank area.
   \item \textbf{Per-bitline polarity inversion (\texttt{col\_inv}):} Any physical bitline whose NMOS count exceeds $R/2$ is inverted in the mask and XOR-uninverted in the column mux ($0\,\mu\text{m}^2$ overhead via inverted mux polarity), guaranteeing $\max_{\mathrm{col}} p_0 \le 0.50$.
 \end{enumerate}
 
 \subsection{Transistor-Deletion QAT (\texttt{--nmos-reg})}
-Because \texttt{sym3} maps quantized weight $w \in \{-4,\dots,3\}$ to an exact physical transistor count $c(w) \in \{0, 1, 2, 3\}$ (specifically $c(0)=0$, $c(\pm 1)=1$, $c(\pm 2)=1\text{--}2$, $c(-4)=3$), we add a smooth differentiable surrogate directly to the STE~\cite{bengio2013ste} training loss:
+Because \texttt{sym3} induces an exact integer transistor count $c(q) \in \{0,1,2,3\}$ on every quantized 3-bit weight $q = \mathrm{round}(\mathrm{clip}(v, -4, 3))$:
 \begin{equation}
-  \mathcal{L} = \mathcal{L}_{\mathrm{task}} + \lambda \cdot \frac{1}{|W|} \sum_{w \in W} \phi\!\left(|w|\right),
+  c(q) = \mathrm{clip}(q,0,2) + \mathrm{clip}(-q,0,1) + \mathrm{clip}(-q-2,0,2),
+  \label{eq:exact_nmos}
 \end{equation}
-where $\phi(|w|)$ penalizes physical NMOS count using soft bucket transitions aligned with the \texttt{sym3} code weights.
+we regularize training directly toward low physical NMOS occupancy $\hat{p}_0 \in [0, 1]$ using a smooth sigmoid surrogate $\tilde{c}(v)$ wrapped in a straight-through estimator (STE)~\cite{bengio2013ste}:
+\begin{align}
+  \tilde{c}(v) &= \sigma\!\big(2(v{-}0.5)\big) + \sigma\!\big(2(v{-}1.5)\big) + \sigma\!\big(2(-v{-}0.5)\big) \nonumber\\
+               &\quad + \sigma\!\big(2(-v{-}2.5)\big) + \sigma\!\big(2(-v{-}3.5)\big), \label{eq:smooth_nmos}\\
+  \mathcal{L}  &= \mathcal{L}_{\mathrm{task}} + \lambda \cdot \frac{1}{3|W|} \sum_{w \in W} \mathrm{STE}\!\big(\tilde{c}(v_w),\, c(q_w)\big). \label{eq:qat_loss}
+\end{align}
+In the forward pass, $\mathcal{L}$ evaluates the exact bank-wide NMOS fraction $p_0$ under \texttt{sym3}; in the backward pass, $\nabla_v \tilde{c}(v)$ pushes latent weights across each Hamming-weight bucket boundary ($0.5, 1.5, -0.5, -2.5, -3.5$) toward fewer physical transistors.
 Figure~\ref{fig:pareto} and Table~\ref{tab:qat} report complete 3-domain sweeps (all models exported bit-exact to \texttt{SPEC.md} and evaluated with BSIM3-calibrated 5.0\,V energy):
 \begin{itemize}
   \item \textbf{Chess (2.70\,Mb):} $\lambda=0.75$ \emph{improves} Top-1 accuracy ($28.95\% \to 29.62\%$) while deleting \textbf{50.8\%} of NMOS ($2.65\times$ lower array energy); $\lambda=5.0$ deletes \textbf{73.7\%} ($5.20\times\downarrow$).
@@ -215,12 +229,17 @@ Driv. & 150.0 & 52.7\,cm & 0.903 & 0.060 (-90.7\%) & 235\,fJ (15.50$\times\downa
 \subsection{Physical DRC Coupling: Plasma Antenna (\texttt{ANT.1}) on Ultra-Sparse Wordlines}
 \label{sec:ant}
 Hardening our extreme-deletion banks ($>78\%$ NMOS deleted) on official \texttt{gf180mcu.drc} uncovered an unexpected co-design coupling between ML regularization and semiconductor plasma etching rules.
-A continuous \texttt{Poly2} wordline spanning 1,536 columns has a fixed polysilicon area $A_{\mathrm{poly}}$.
-When dense, hundreds of NMOS gates share the plasma charge collected during etching ($A_{\mathrm{poly}} / A_{\mathrm{gate}} \ll 200$).
-Under aggressive Transistor-Deletion QAT, however, ultra-sparse rows retain $\le 12$ NMOS transistors across 1,536 columns, driving the Poly2-to-gate antenna ratio above GF180MCU's limit (\texttt{ANT.1} $> 200$).
+On 5.0\,V thick-oxide devices ($W_n = 0.36\,\mu\text{m}$, $L_n = 0.60\,\mu\text{m}$, $A_{\mathrm{gate}} = 0.216\,\mu\text{m}^2$), a continuous \texttt{Poly2} wordline across 1,536 columns spans $1{,}325.2\,\mu\text{m}$ ($A_{\mathrm{poly}} = 795.1\,\mu\text{m}^2$).
+When dense, hundreds of NMOS gates share the plasma charge collected during etching ($A_{\mathrm{poly}} / (n A_{\mathrm{gate}}) \ll 200$).
+Under aggressive Transistor-Deletion QAT, however, any row retaining $n \le 18$ NMOS transistors violates GF180MCU's Poly2-to-gate antenna rule (\texttt{ANT.1} $> 200$; similarly $n \le 15$ at 3.3\,V, where $A_{\mathrm{poly}} = 319.3\,\mu\text{m}^2$ and $A_{\mathrm{gate}} = 0.1008\,\mu\text{m}^2$).
 
-We eliminate \texttt{ANT.1} at \textbf{$0\,\mu\text{m}^2$ area cost} directly in \texttt{boards/\allowbreak gf180\_rom.py}: instead of drawing one continuous \texttt{Poly2} strip across the array, we segment \texttt{Poly2} per well-tap block (\texttt{tap\_every} columns), omit \texttt{Poly2} and \texttt{Via1/\allowbreak Contact} entirely on all-\texttt{1} blocks, and trim the overlying \texttt{Metal3} wordline strap to the last populated block.
-In the worst case of a single NMOS transistor in a 1,536-column row, its isolated \texttt{Poly2} segment spans at most one tap block, bounding \texttt{ANT.1} strictly below limit.
+We eliminate \texttt{ANT.1} at \textbf{$0\,\mu\text{m}^2$ area cost} directly in \texttt{boards/\allowbreak gf180\_rom.py} (Figure~\ref{fig:mech}(a)): instead of drawing one continuous \texttt{Poly2} strip, we segment \texttt{Poly2} per well-tap block ($T=16$ columns at 5.0\,V; $T=24$ at 3.3\,V), omit \texttt{Poly2} and \texttt{Via1/\allowbreak Contact} entirely on all-\texttt{1} blocks, and trim the overlying \texttt{Metal3} wordline strap to the last populated block.
+Even for the worst case of a single NMOS ($n=1$) in a 1,536-column row, its isolated \texttt{Poly2} segment spans only $12.22\,\mu\text{m}$ ($A_{\mathrm{seg}} = 7.33\,\mu\text{m}^2$), bounding the antenna ratio strictly below limit:
+\begin{equation}
+  \max_{n \ge 1} \frac{A_{\mathrm{seg}}}{n\,A_{\mathrm{gate}}} = \frac{7.33\,\mu\text{m}^2}{0.216\,\mu\text{m}^2} = \mathbf{33.9} \ll 200,
+  \label{eq:ant1}
+\end{equation}
+a $5.9\times$ margin at 5.0\,V (and $\mathbf{45.1} \ll 200$, $4.4\times$ margin, at 3.3\,V).
 Combined with explicit \texttt{gf180mcu\_fd\_sc\_\allowbreak mcu7t5v0\_\_\allowbreak antenna} diodes on the 16 row-decoder lines \texttt{dec\_lo[0..15]}, a hardened 768\,Kb \texttt{sym3} bank (\texttt{rom\_mat\_b0}, $-78.3\%$ NMOS, $1.416\,\text{mm}^2$) closes with \textbf{0 non-density KLayout DRC, 0 Antenna (\texttt{ANT.1 = 0}, \texttt{ANT.16 = 0}), 0 setup/hold violations across all 9 PVT+RC corners, 100\% KLayout LVS match} (down to 0-NMOS and 1-NMOS rows), and \textbf{4,096/4,096 bit-exact post-PnR gate-level simulation}.
 
 \section{Open-PDK Crossover \& Physical Silicon Implementation}
@@ -303,7 +322,7 @@ Table~\ref{tab:gf180} and Figure~\ref{fig:crossover}(b) reveal a classic Amdahl 
 Once ROM bitline energy is solved, \textbf{ungated CTS and ROM-bank clock trees} dominate ($147.8\,\mu\text{J}$ top logic + $104.9\,\mu\text{J}$ bank periphery ticking even while 8 of 9 banks are idle).
 
 \paragraph{Per-Bank Foundry ICG \& Upstream CTS Latency-Balancing Trap.}
-We close this bank-standby bottleneck directly in \texttt{boards/\allowbreak gf180\_rom.py} and \texttt{boards/\allowbreak gf180\_chip.py} (\texttt{--icg}) by gating \texttt{clk\_addr} ($E=\neg\texttt{cen}$) and \texttt{clk\_q} ($E=\neg\texttt{cen\_q}$) with two official \texttt{gf180mcu\_fd\_sc\_\allowbreak mcu7t5v0\_\_\allowbreak icgtp\_4} cells, simultaneously deleting 192 redundant output hold-muxes.
+We close this bank-standby bottleneck directly in \texttt{boards/\allowbreak gf180\_rom.py} and \texttt{boards/\allowbreak gf180\_chip.py} (\texttt{--icg}, Figure~\ref{fig:mech}(b)) by gating \texttt{clk\_addr} ($E=\neg\texttt{cen}$) and \texttt{clk\_q} ($E=\neg\texttt{cen\_q}$) with two official \texttt{gf180mcu\_fd\_sc\_\allowbreak mcu7t5v0\_\_\allowbreak icgtp\_4} cells, simultaneously deleting 192 redundant output hold-muxes.
 Hardening \texttt{rom\_mat\_b0} (768\,Kb Driving QAT bank, Table~\ref{tab:icg}) uncovers a subtle physical-design pitfall:
 \begin{itemize}
   \item \emph{Naive ICG with default CTS (\texttt{clkbuf\_16}):} cuts standby power by only $2.35\times$ ($12.20 \to 5.19\,\text{mW}$) despite reducing sequential power $450\times$ ($5.96\,\text{mW} \to 15.0\,\mu\text{W}$), because OpenROAD TritonCTS's latency balancer (\texttt{CTS-\allowbreak 0033}) inserts 36 always-switching \texttt{clkbuf\_16} delay buffers \emph{upstream} of the ICGs ($4.32\,\text{mW} = 83\%$ of remaining standby!) to match the 5-level \texttt{clk\_q} register tree.
@@ -341,8 +360,15 @@ Every number in this paper comes from direct software measurement (Intel RAPL on
 
 \section{Related Work \& Limitations}
 \label{sec:related}
-Hardware neural accelerators span systolic SRAM/DRAM arrays (TPU~\cite{jouppi2017tpu}, Eyeriss~\cite{chen2016eyeriss}), compressed-weight engines (EIE~\cite{han2016eie}), and ultra-low-latency FPGA LUT networks (LogicNets~\cite{umuroglu2020logicnets}), while low-bit training (BitNet~\cite{ma2024bitnet}) targets arithmetic cost rather than physical ROM transistor instantiation.
-Our work bridges gradient-based training and open-source physical design~\cite{shalan2020openlane,ajayi2019openroad,wolf2013yosys} by coupling quantization-aware training directly to diffusion-mask NMOS presence, plasma-antenna DRC rules, and post-QAT clock-tree power.
+\paragraph{Fixed-Weight, LUT, and Mask-ROM Neural Silicon.}
+Mapping frozen weights directly into combinational logic or ROM eliminates external DRAM traffic.
+LUT-based neural compilers---LogicNets~\cite{umuroglu2020logicnets}, PolyLUT~\cite{andronic2023polylut}, and NeuraLUT~\cite{andronic2024neuralut}---synthesize ultra-low-latency boolean networks on FPGAs, analogous to our $\le 16\,\text{Kb}$ 130\,nm logic-ROM regime, but do not scale to multi-megabit models where boolean synthesis blows up (\S\ref{sec:silicon}).
+At megabit scale, recent silicon accelerators embed static weights in ROM: Yin et al.~\cite{yin2024hybridrom} demonstrate a 28\,nm hybrid SRAM/ROM compute-in-memory macro cutting $>95\%$ of DRAM weight loading, while TOM~\cite{guan2026tom} combines ternary ROM base weights with SRAM adaptation for edge LLMs.
+Our work is complementary and orthogonal: rather than treating ROM bitcells as symmetric storage, we exploit the \emph{physical transistor asymmetry} of 1T diffusion NOR mask-ROMs directly inside gradient descent (\texttt{--nmos-reg} + \texttt{--encode auto}), uncover and solve the resulting \texttt{ANT.1} plasma-antenna DRC coupling, and close the post-QAT bank clock-tree bottleneck (\texttt{--icg} + \texttt{clkbuf\_4}).
+
+\paragraph{Quantized \& Sparse Accelerators and Open-PDK Flows.}
+Conventional neural accelerators rely on rewritable SRAM or DRAM arrays (TPU~\cite{jouppi2017tpu}, Eyeriss~\cite{chen2016eyeriss}) or compressed-weight sparse engines (EIE~\cite{han2016eie}), while extreme quantization such as BitNet~\cite{ma2024bitnet} optimizes arithmetic rather than physical diffusion masks---and as we show in \S\ref{sec:codesign}, naive zero-pushing sparsity actually \emph{harms} unencoded 1T NOR ROM energy by $+44$--$81\%$.
+By building end-to-end on open-source RTL-to-GDSII tools (Yosys~\cite{wolf2013yosys}, OpenROAD~\cite{ajayi2019openroad}, OpenLane/LibreLane~\cite{shalan2020openlane}) and open PDKs (\texttt{ihp-sg13g2}, \texttt{gf180mcuD}), every BSIM3 deck, GDSII generator, and post-layout UART verification script is fully reproducible without NDA-locked foundry compilers.
 
 \paragraph{Limitations.}
 Mask-ROM weights are immutable after fabrication, restricting deployment to stable, verified models (such as fixed vision/control or safety-critical embedded policies).
@@ -364,7 +390,7 @@ All Permacast source files, pretrained bit-exact \texttt{.pc} checkpoints, open-
   \item \textbf{Software \& energy baselines:} \texttt{\small python3 bench.py --energy --seconds 3.0 models/*.pc} reproduces all AVX-VNNI CPU (Intel RAPL) and CUDA GPU (NVML 1-stream and 1,024-stream) throughput and J/step measurements.
   \item \textbf{Transistor-Deletion QAT:} \texttt{\small python3 train\_\allowbreak driving.py --nmos-reg 25.0} (and \texttt{train\_chess.py}, \texttt{train\_\allowbreak stories.py}) reproduces the 3-domain NMOS-deletion sweeps.
   \item \textbf{GF180MCU 1T Mask-ROM \& full-chip GDSII:} \texttt{\small python3 boards/\allowbreak gf180\_chip.py models/\allowbreak driving-\allowbreak gf180-qat.pc -o out/\allowbreak gf180\_\allowbreak driving\_qat --max-bank-\allowbreak bits 786432 --encode auto --icg} generates all segmented-Poly2 1T ROM banks, BSIM3-calibrated Liberty views, SPICE netlists, and LibreLane 3.0.17 configs.
-  \item \textbf{Paper figures:} \texttt{\small python3 paper/\allowbreak make\_figs.py} regenerates Figures~\ref{fig:bsim3}--\ref{fig:crossover} directly from measured data in \texttt{BENCH.md} and \texttt{GOLF.md}.
+  \item \textbf{Paper figures:} \texttt{\small python3 paper/\allowbreak make\_figs.py} regenerates Figures~\ref{fig:mech}--\ref{fig:crossover} directly from measured data in \texttt{BENCH.md} and \texttt{GOLF.md}.
 \end{itemize}
 
 \end{document}
