@@ -117,7 +117,7 @@ canonical training data.
 | Tiny Tapeout | `driving-tiny-16k` | `bb1377c588c4` | 15,330 | 7,959 | 70.0 cm | 21.8 / 159.1 cm | 136.4 cm | 1L 2-bit I/O + 3-bit Vision MinGRU, 11u (v1) |
 | ECP5 | `driving-ecp5-v2` | `a406667a0be4` | 1,488,468 | 379,542 | **49.1 cm** | 17.0 / 111.8 cm | 104.1 cm | 4L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 128u, 176 FFN (standalone, zero KD) |
 | ECP5 | `driving-ecp5` | `890fac4b2cda` | 1,489,552 | 379,524 | 56.5 cm | 19.0 / 125.5 cm | 110.5 cm | 4L 3-bit Vision MinGRU+GLU, 128u, 176 FFN, KD (v1) |
-| GF180 | `driving-gf180-qat` | `e38115d0dcab` | 4,117,472 | 659,634 | **48.2 cm** | **15.1** / **108.2 cm** | **104.0 cm** | 5L 3-bit Vision MinGRU+GLU, 224u, 256 FFN, `--nmos-reg 25.0` (**`-86.1%` physical 1T ROM NMOS**, `16.8 µJ/frame` ROM array @ 5V, `12.92 mm²` GDSII) |
+| GF180 | `driving-gf180-qat` | `e38115d0dcab` | 4,117,472 | 659,634 | **48.2 cm** | **15.1** / **108.2 cm** | **104.0 cm** | 5L 3-bit Vision MinGRU+GLU, 224u, 256 FFN, `--nmos-reg 25.0` (**`-86.1%` physical 1T ROM NMOS**, `12.92 mm²` `--icg` GDSII @ `47.1 MHz`, `243.2 µJ/frame` @ 5V / `104.5 µJ` @ 3.3V) |
 | GF180 | `driving-gf180-v5` | `3f42705ec90d` | 4,074,346 | 865,948 | 48.9 cm | 15.4 / 108.6 cm | 104.5 cm | 7L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 176u, 208 FFN, dropout 0.15 (standalone, zero KD) |
 | GF180 | `driving-gf180-v4` | `dfbebc8acd4f` | 4,117,962 | 669,714 | 49.8 cm | 16.1 / 112.7 cm | 106.7 cm | 4L 3-bit multi-scale spatial zero-mean `W0` Vision MinGRU+GLU, 240u, 256 FFN (standalone, zero KD) |
 | GF180 | `driving-gf180` | `974e810ba5e6` | 4,085,500 | 740,702 | 55.0 cm | 17.9 / 124.0 cm | 106.6 cm | 5L 3-bit Vision MinGRU+GLU, 204u, 256 FFN, KD (v1) |

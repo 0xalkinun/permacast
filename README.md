@@ -18,11 +18,11 @@ including the ones we lose.
 Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
 compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
 
-- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**.
-- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and physically laid out as a full **4.17 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, 13× 1T NOR mask-ROM + 6× foundry SRAM, `30.6 MHz`, `283 mW`, `235 µJ/move`, bit-exact UART GL-sim)**.
-- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), and hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**.
+- **Language modeling (`stories`)** — byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**, and laid out as a full **4.13 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `0.865 bpb`, `35.4 MHz`, `0` TrDRC, bit-exact 9/9 UART GL-sim)**.
+- **Zero-search chess (`chess`)** — 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and laid out as a full **4.10 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `8×` `--encode auto` 1T NOR ROM + `7×` foundry SRAM, `36.3 MHz`, `0` hold viols across all 9 corners, `281.1 µJ/move` @ 5V / `116.4 µJ` @ 3.3V, bit-exact 3/3 UART GL-sim)**.
+- **Camera-to-trajectory driving (`driving`)** — 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**, and laid out via **Transistor-Deletion QAT (`driving-gf180-qat`, `48.2 cm`, `-86.1%` physical ROM NMOS) + per-bank `--icg` clock gating** on **`12.92 mm²` GF180MCU (`47.1 MHz` = `1,441 fps`, `243.2 µJ/frame` @ 5V / `104.5 µJ` @ 3.3V, bit-exact 2/2 UART GL-sim)**.
 
-See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, and 130 nm ASIC measurements.
+See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions, [BENCH.md](BENCH.md) for CPU, GPU, FPGA, 130 nm, and 180 nm ASIC measurements, and [paper/main.tex](paper/main.tex) for the research paper draft & vector figures.
 
 ## The pieces
 
@@ -48,6 +48,7 @@ short program of integer operations.
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines (`--write-bench` for [BENCH.md](BENCH.md)) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
+| [paper](paper) | Flagship paper draft ([main.tex](paper/main.tex), [refs.bib](paper/refs.bib)) and reproducible figure generator ([make_figs.py](paper/make_figs.py)) |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation
@@ -131,13 +132,14 @@ macros (`--encode auto`: balanced symbol coding + bitline polarity inversion,
 segmented Poly2, GDSII, SPICE, LEF, BSIM3-calibrated Liberty, and Verilog),
 paired with differentiable Transistor-Deletion QAT (`--nmos-reg` in `train*.py`).
 [boards/gf180_chip.py](boards/gf180_chip.py) assembles all three `GF180` domains
-(`chess-gf180`, `driving-gf180-v4`, `mingru6-gf180`) with foundry
-`gf180mcu_fd_ip_sram` macros and hierarchical LibreLane 3.0.17 configs inside a
-single `12.92 mm²` `wafer.space` 1×1 slot:
+(`chess-gf180`, `driving-gf180-qat`, `mingru6-gf180`) with foundry
+`gf180mcu_fd_ip_sram` macros, optional per-bank foundry ICG clock gating
+(`--icg`), and hierarchical LibreLane 3.0.17 configs inside a single
+`12.92 mm²` `wafer.space` 1×1 slot:
 
     python compile.py models/chess-tiny-16k.pc out 1 1 --tiny
-    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0 --encode auto
-    python boards/gf180_chip.py models/chess-gf180.pc -o out/gf180 --matrix 64 --vector 1 --voltage 5p0 --encode auto
+    python boards/gf180_rom.py out/mat0.hex -o out/rom --voltage 5p0 --encode auto --icg
+    python boards/gf180_chip.py models/driving-gf180-qat.pc -o out/gf180 --matrix 64 --vector 1 --voltage 5p0 --max-bank-bits 786432 --encode auto --icg
 
 ## Demos
 
