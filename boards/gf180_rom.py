@@ -534,11 +534,16 @@ def generate(
     # omitting Poly2 & stitch contacts completely on all-1 (0-NMOS) blocks.
     poly_x0 = col_x[0] - wn // 2 - PL_CAP
     poly_x1 = stitch_x[-1] + 220
+    row_zeros: list[int] = []
+    row_m3_x1: list[int] = []
     for r in range(rows):
         yw = y_wl(r)
+        rz = 0
         last_sx = None
         for b, (c_start, c_end) in enumerate(block_ranges):
-            if any(grid[r][c] == 0 for c in range(c_start, c_end)):
+            blk_z = sum(1 for c in range(c_start, c_end) if grid[r][c] == 0)
+            if blk_z:
+                rz += blk_z
                 sx = stitch_x[b]
                 last_sx = sx
                 px0 = col_x[c_start] - wn // 2 - PL_CAP
@@ -551,6 +556,8 @@ def generate(
                 gds.cbox(L_METAL2, sx, yw, M2_PADW, M2_PADH)
                 gds.cbox(L_VIA2, sx, yw, V2_SZ, V2_SZ)
         m3_x1 = (last_sx + 240) if last_sx is not None else 1000
+        row_zeros.append(rz)
+        row_m3_x1.append(m3_x1)
         gds.box(L_METAL3, 0, yw - M3_W // 2, m3_x1, yw + M3_W // 2)
         gds.label(L_M3_LBL, 500, yw, f'WL[{r}]')
 
@@ -815,7 +822,7 @@ def generate(
     ]
     # PRE_B pin (vertical M3 bar joining all N_PRE precharge straps on left edge)
     pre_gate_area = (N_PRE * cols * (wp * 1e-3) * (lp * 1e-3))
-    wl_gate_area = max(0.05, avg_row_zeros * (wn * 1e-3) * (ln * 1e-3))
+    nmos_gate_um2 = (wn * 1e-3) * (ln * 1e-3)
     lef += [
         '  PIN PRE_B',
         '    DIRECTION INPUT ;',
@@ -827,14 +834,27 @@ def generate(
         '    END',
         '  END PRE_B',
     ]
-    # WL[r] pins
+    # WL[r] pins (exact per-row gate area so ultra-sparse QAT rows get accurate antenna checks)
+    sparse_wl_rows: list[int] = []
     for r in range(rows):
         yw = y_wl(r)
+        rz = row_zeros[r]
+        wl_gate_r = rz * nmos_gate_um2
+        m3_side_r = 2.0 * (row_m3_x1[r] * 1e-3 + M3_W * 1e-3) * 0.54
+        if rz > 0 and (2.0 * (row_m3_x1[r] * 1e-3 + 150.0) * 0.54) / wl_gate_r > 280.0:
+            sparse_wl_rows.append(r)
+        ant_lines = (
+            [
+                f'    ANTENNAGATEAREA {wl_gate_r:.4f} LAYER Metal3 ;',
+                f'    ANTENNAPARTIALMETALSIDEAREA {m3_side_r:.4f} LAYER Metal3 ;',
+            ]
+            if rz > 0 else []
+        )
         lef += [
             f'  PIN WL[{r}]',
             '    DIRECTION INPUT ;',
             '    USE SIGNAL ;',
-            f'    ANTENNAGATEAREA {wl_gate_area:.4f} LAYER Metal3 ;',
+            *ant_lines,
             '    PORT',
             '      LAYER Metal3 ;',
             f'        RECT 0.000 {um(yw - M3_W // 2)} 1.000 {um(yw + M3_W // 2)} ;',
@@ -1129,6 +1149,10 @@ def generate(
         f'      gf180mcu_fd_sc_mcu7t5v0__and2_4 u_wl_drv (.A1(en_hi[r >> {lo_w}]), .A2(dec_lo[r & {n_lo - 1}]), .Z(wl[r]));',
         '    end',
         '  endgenerate',
+        *[
+            f'  gf180mcu_fd_sc_mcu7t5v0__antenna u_wl_ant_{r} (.I(wl[{r}]));'
+            for r in sparse_wl_rows
+        ],
         '`else',
         '  assign pre_b = (!clk) && (!cen_q);',
         '  assign eval_en = (!clk) && (!cen_q);',

@@ -26,10 +26,6 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import compile as comp
-from boards.gf180_rom import generate as gen_rom
-from ref import Model
-
 # Official foundry gf180mcu_fd_ip_sram macros (5.0V single-port, per-bit WEN[7:0])
 # (depth, macro_name, width_um, height_um)
 FOUNDRY_SRAMS = [
@@ -39,11 +35,22 @@ FOUNDRY_SRAMS = [
     (512, 'gf180mcu_fd_ip_sram__sram512x8m8wm1', 431.86, 484.88),
 ]
 
-# Custom 2-line PDN extension so OpenROAD connects Metal3 macro power rails
-# (both our 1T ROM arrays and foundry gf180mcu_fd_ip_sram) to Metal4 vertical PDN.
+# Custom PDN extensions for GF180MCU:
+#   - PDN_GF180_TCL (ROM banks): connect Metal3 array power rails to Metal4 vertical PDN.
+#   - PDN_GF180_TOP_TCL (top-level): connect foundry SRAM Metal3 rings to Metal4, while
+#     marking hardened rom_* macros Metal4-obstructed to stdcell_grid so top-level vertical
+#     Metal4 stripes stop cleanly outside ROM banks and never create clipped duplicate Via4s
+#     (V4.1) against each ROM bank's own full-height Metal4 VDD/VSS pins.
 PDN_GF180_TCL = '''\
 source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl
 add_pdn_connect -grid macro -layers "Metal3 Metal4"
+'''
+
+PDN_GF180_TOP_TCL = '''\
+source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl
+add_pdn_connect -grid macro -layers "Metal3 Metal4"
+define_pdn_grid -macro -name rom_macro -cells "rom_*" -starts_with POWER -halo "$::env(PDN_HORIZONTAL_HALO) $::env(PDN_VERTICAL_HALO)" -obstructions "Metal4"
+add_pdn_connect -grid rom_macro -layers "Metal4 Metal5"
 '''
 
 
@@ -226,6 +233,7 @@ def build_rom_banks(
     banks via boards/gf180_rom.py and emit permacast_gf180_roms.v."""
     rom_dir = out_dir / 'roms'
     rom_dir.mkdir(parents=True, exist_ok=True)
+    from boards.gf180_rom import generate as gen_rom
     bank_metas: list[dict] = []
     wrap_lines = [
         f'// GF180MCU {voltage} banked 1T NOR Mask-ROM wrappers for Permacast --macros.',
@@ -654,7 +662,15 @@ def emit_librelane_configs(
 ) -> dict:
     """Emit LibreLane 3.0.17 configs for every ROM bank + top-level gf180_wafer_top."""
     (out_dir / 'pdn_gf180.tcl').write_text(PDN_GF180_TCL)
+    (out_dir / 'pdn_gf180_top.tcl').write_text(PDN_GF180_TOP_TCL)
     (out_dir / 'rtl' / 'chip.v').write_text((ROOT / 'chip.v').read_text())
+
+    excl_dly = [
+        'gf180mcu_fd_sc_mcu7t5v0__dlya_*',
+        'gf180mcu_fd_sc_mcu7t5v0__dlyb_*',
+        'gf180mcu_fd_sc_mcu7t5v0__dlyc_*',
+        'gf180mcu_fd_sc_mcu7t5v0__dlyd_*',
+    ]
 
     scl_lib = {
         '*_tt_025C_5v00': ['/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib'],
@@ -700,6 +716,9 @@ def emit_librelane_configs(
                 )
             },
             PDN_MACRO_CONNECTIONS=['u_array VDD VSS VDD VSS'],
+            EXTRA_EXCLUDED_CELLS=excl_dly,
+            PL_RESIZER_HOLD_SLACK_MARGIN=0.25,
+            GRT_RESIZER_HOLD_SLACK_MARGIN=0.25,
             PRIMARY_GDSII_STREAMOUT_TOOL='klayout',
             RUN_MAGIC_STREAMOUT=False,
             RUN_MAGIC_WRITE_LEF=False,
@@ -709,7 +728,13 @@ def emit_librelane_configs(
             RUN_KLAYOUT_XOR=False,
             RUN_LVS=False,
             RUN_ANTENNA_CHECK=True,
+            DIODE_ON_PORTS='in',
             RUN_HEURISTIC_DIODE_INSERTION=True,
+            HEURISTIC_ANTENNA_THRESHOLD=90,
+            GRT_ANTENNA_REPAIR_MARGIN=20,
+            GRT_ANTENNA_REPAIR_ITERS=6,
+            DRT_ANTENNA_REPAIR_MARGIN=20,
+            DRT_ANTENNA_REPAIR_ITERS=6,
             GRT_ALLOW_CONGESTION=False,
         )
         if summary.get('icg'):
@@ -770,6 +795,19 @@ def emit_librelane_configs(
             macros[mname]['instances'][inst] = dict(location=[p['x'], p['y']], orientation=p['orientation'])
         pdn_conns.append(f'{inst} VDD VSS VDD VSS')
 
+    # Foundry SRAMs have >10 um wide Metal3 power straps flush with their left/right edges
+    # (M3.2b requires 0.30 um vs 0.28 um LEF spacing); add thin Metal3 keepout strips outside
+    # their vertical edges (all SRAM signal pins sit on the bottom Metal2 edge).
+    sram_m3_obs = []
+    for p in top_fp['placements']:
+        if p['kind'] == 'sram':
+            x0, y0, x1, y1 = p['x'], p['y'], round(p['x'] + p['w'], 2), round(p['y'] + p['h'], 2)
+            # Cover outer 0.35 um halo + inner 5.2 um left/right power-ring notch band
+            # (foundry SRAM LEFs set OBS Metal3 on [5..W-5, 5..H-5], leaving gaps between
+            # wide >10 um VDD/VSS M3 straps on x in [0, 5] and [W-5, W]).
+            sram_m3_obs.append(['Metal3', round(max(0.0, x0 - 0.35), 2), round(y0, 2), round(x0 + 5.2, 2), round(y1, 2)])
+            sram_m3_obs.append(['Metal3', round(x1 - 5.2, 2), round(y0, 2), round(min(die_w, x1 + 0.35), 2), round(y1, 2)])
+
     top_cfg = dict(
         DESIGN_NAME='gf180_wafer_top',
         VERILOG_FILES=[
@@ -794,21 +832,30 @@ def emit_librelane_configs(
         PL_MAX_DISPLACEMENT_X=1500,
         PL_MAX_DISPLACEMENT_Y=1500,
         CTS_APPLY_NDR='none',
+        CTS_ROOT_BUFFER='gf180mcu_fd_sc_mcu7t5v0__clkbuf_20',
+        CTS_CLK_BUFFERS=[
+            'gf180mcu_fd_sc_mcu7t5v0__clkbuf_4',
+            'gf180mcu_fd_sc_mcu7t5v0__clkbuf_8',
+            'gf180mcu_fd_sc_mcu7t5v0__clkbuf_12',
+            'gf180mcu_fd_sc_mcu7t5v0__clkbuf_16',
+            'gf180mcu_fd_sc_mcu7t5v0__clkbuf_20',
+        ],
+        CTS_OBSTRUCTION_AWARE=True,
+        CTS_DISTANCE_BETWEEN_BUFFERS=600,
+        CTS_DELAY_BUFFER_DERATE_PCT=100,
         GRT_ADJUSTMENT=0.15,
         GRT_OVERFLOW_ITERS=25,
-        PDN_CFG='/work/pdn_gf180.tcl',
+        ROUTING_OBSTRUCTIONS=sram_m3_obs or None,
+        PDN_CFG='/work/pdn_gf180_top.tcl',
         PDN_VPITCH=112.0,
         PDN_HPITCH=112.0,
         MACROS=macros,
         PDN_MACRO_CONNECTIONS=pdn_conns,
-        EXTRA_EXCLUDED_CELLS=[
-            'gf180mcu_fd_sc_mcu7t5v0__dlya_*',
-            'gf180mcu_fd_sc_mcu7t5v0__dlyb_*',
-            'gf180mcu_fd_sc_mcu7t5v0__dlyc_*',
-            'gf180mcu_fd_sc_mcu7t5v0__dlyd_*',
-        ],
-        PL_RESIZER_HOLD_SLACK_MARGIN=0.35,
-        GRT_RESIZER_HOLD_SLACK_MARGIN=0.35,
+        EXTRA_EXCLUDED_CELLS=excl_dly,
+        PL_RESIZER_HOLD_SLACK_MARGIN=0.65,
+        GRT_RESIZER_HOLD_SLACK_MARGIN=0.65,
+        PL_RESIZER_ALLOW_SETUP_VIOS=True,
+        GRT_RESIZER_ALLOW_SETUP_VIOS=True,
         RUN_POST_GRT_RESIZER_TIMING=True,
         PRIMARY_GDSII_STREAMOUT_TOOL='klayout',
         RUN_MAGIC_STREAMOUT=False,
@@ -819,7 +866,14 @@ def emit_librelane_configs(
         RUN_KLAYOUT_XOR=False,
         RUN_LVS=False,
         RUN_ANTENNA_CHECK=True,
-        RUN_HEURISTIC_DIODE_INSERTION=True,
+        DIODE_ON_PORTS='in',
+        RUN_HEURISTIC_DIODE_INSERTION=(die_w * die_h - sum(p['w'] * p['h'] for p in top_fp['placements'])) >= 2.5e6,
+        HEURISTIC_ANTENNA_THRESHOLD=90,
+        GRT_ANTENNA_REPAIR_JUMPER_ONLY=(die_w * die_h - sum(p['w'] * p['h'] for p in top_fp['placements'])) < 2.5e6,
+        GRT_ANTENNA_REPAIR_MARGIN=20,
+        GRT_ANTENNA_REPAIR_ITERS=6,
+        DRT_ANTENNA_REPAIR_MARGIN=20,
+        DRT_ANTENNA_REPAIR_ITERS=8,
         GRT_ALLOW_CONGESTION=True,
     )
     top_cfg_path = out_dir / 'top_librelane_config.json'
@@ -845,6 +899,9 @@ def assemble(
     rtl_dir.mkdir(parents=True, exist_ok=True)
     if divide is None:
         divide = max(1, round((1e9 / clock_period) / 115200.0))
+
+    import compile as comp
+    from ref import Model
 
     m = Model(model_path.read_text())
     files = comp.compile(m, matrix, vector, 1, macros=True)
@@ -905,9 +962,12 @@ def assemble(
 
 
 def refine_bank_lef_m4(out_dir: Path, run_tag: str = 'hardened') -> None:
-    """Replace Magic's solid OBS Metal4 blanket in hardened ROM bank LEFs with
-    exact physical Metal4 obstructions extracted from each bank's GDSII via
-    klayout.db, opening ~96% of Metal4 vertical tracks over ROM arrays."""
+    """Refine hardened ROM bank LEF OBS layers directly from each bank's GDSII via klayout.db:
+      - Metal1/Metal2/Metal3: solid interior blockage ([1.0, 1.0, W-1.0, H-1.0] minus PIN cutouts)
+        so top-level routing never enters bank internals or violates M2.2a/M3.2a near internal vias.
+      - Metal4: exact physical GDS Metal4 shapes bloated by +0.10 um (excluding VDD/VSS pin stripes),
+        opening ~94% of Metal4 vertical tracks over ROM arrays while eliminating M4.2a via-edge spacing.
+    """
     import re
     import klayout.db as db  # optional: available inside LibreLane container
 
@@ -924,38 +984,76 @@ def refine_bank_lef_m4(out_dir: Path, run_tag: str = 'hardened') -> None:
             orig_p.write_text(lef_p.read_text())
         lef_txt = orig_p.read_text()
 
+        m_sz = re.search(r'SIZE\s+([0-9.]+)\s+BY\s+([0-9.]+)\s*;', lef_txt)
+        assert m_sz, f'{lef_p}: missing SIZE'
+        mw, mh = float(m_sz.group(1)), float(m_sz.group(2))
+
         ly = db.Layout()
         ly.read(str(gds_p))
         top, dbu = ly.top_cell(), ly.dbu
-        reg_m4 = db.Region(top.begin_shapes_rec(ly.find_layer(46, 0)))
-        reg_m4.merge()
-        pin_m4 = db.Region()
-        cur_pin, in_m4 = None, False
+        macro_box = db.Region(db.Box(0, 0, round(mw / dbu), round(mh / dbu)))
+        inner_box = db.Region(db.Box(round(1.0 / dbu), round(1.0 / dbu),
+                                     round((mw - 1.0) / dbu), round((mh - 1.0) / dbu)))
+
+        pins_by_layer: dict[str, db.Region] = {f'Metal{k}': db.Region() for k in (1, 2, 3, 4)}
+        cur_pin, cur_ly = None, None
         for line in lef_txt.splitlines():
             st = line.strip()
             if st.startswith('PIN '):
-                cur_pin, in_m4 = st.split()[1], False
+                cur_pin, cur_ly = st.split()[1], None
             elif cur_pin and st == f'END {cur_pin}':
-                cur_pin, in_m4 = None, False
+                cur_pin, cur_ly = None, None
             elif cur_pin and st.startswith('LAYER '):
-                in_m4 = st.startswith('LAYER Metal4')
-            elif cur_pin and in_m4 and st.startswith('RECT '):
+                cur_ly = st.split()[1]
+            elif cur_pin and cur_ly in pins_by_layer and st.startswith('RECT '):
                 _, x1, y1, x2, y2, *_ = st.split()
-                pin_m4.insert(db.Box(round(float(x1) / dbu), round(float(y1) / dbu),
-                                     round(float(x2) / dbu), round(float(y2) / dbu)))
-        pin_m4.merge()
-        obs_m4 = (reg_m4 - pin_m4).merged()
-        obs_rects = [
-            (sp.bbox().left * dbu, sp.bbox().bottom * dbu, sp.bbox().right * dbu, sp.bbox().top * dbu)
-            for poly in obs_m4.each()
-            for sp in (poly.decompose_trapezoids() if hasattr(poly, 'decompose_trapezoids') else [poly])
-        ]
+                pins_by_layer[cur_ly].insert(db.Box(round(float(x1) / dbu), round(float(y1) / dbu),
+                                                    round(float(x2) / dbu), round(float(y2) / dbu)))
+        for reg in pins_by_layer.values():
+            reg.merge()
+
+        def _rects(reg: db.Region) -> list[tuple[float, float, float, float]]:
+            out = []
+            for poly in reg.merged().each():
+                for sp in (poly.decompose_trapezoids() if hasattr(poly, 'decompose_trapezoids') else [poly]):
+                    b = sp.bbox()
+                    if b.right > b.left and b.top > b.bottom:
+                        out.append((b.left * dbu, b.bottom * dbu, b.right * dbu, b.top * dbu))
+            return out
+
+        pin_pad = round(0.30 / dbu)
+        m4_bloat = round(0.10 / dbu)
+        new_layers: dict[str, list[tuple[float, float, float, float]]] = {}
+        m123_bloat = round(0.05 / dbu)
+        for lname, gds_l in (('Metal1', 34), ('Metal2', 36), ('Metal3', 42)):
+            li = ly.find_layer(gds_l, 0)
+            reg_m = db.Region(top.begin_shapes_rec(li)).merged() if li >= 0 else db.Region()
+            pin_m = pins_by_layer[lname]
+            pin_cut = pin_m.sized(pin_pad)
+            perim_m = (((reg_m - pin_cut).sized(m123_bloat) - pin_cut) & macro_box)
+            obs_r = ((inner_box - pin_cut) | perim_m).merged()
+            new_layers[lname] = _rects(obs_r)
+
+        reg_m4 = db.Region(top.begin_shapes_rec(ly.find_layer(46, 0)))
+        reg_m4.merge()
+        pin_m4 = pins_by_layer['Metal4']
+        obs_m4 = (((reg_m4 - pin_m4).sized(m4_bloat) - pin_m4.sized(pin_pad)) & macro_box).merged()
+        new_layers['Metal4'] = _rects(obs_m4)
+
         obs_idx = lef_txt.index('  OBS\n')
-        m4_re = re.compile(r'[ \t]+LAYER Metal4 ;\n(?:[ \t]+RECT [^\n]+\n)+')
-        new_blk = '      LAYER Metal4 ;\n' + ''.join(
-            f'        RECT {x1:.3f} {y1:.3f} {x2:.3f} {y2:.3f} ;\n' for x1, y1, x2, y2 in obs_rects
-        )
-        lef_p.write_text(lef_txt[:obs_idx] + m4_re.sub(new_blk if obs_rects else '', lef_txt[obs_idx:], count=1))
+        obs_tail = lef_txt[obs_idx:]
+        for lname in ('Metal1', 'Metal2', 'Metal3', 'Metal4'):
+            pat = re.compile(rf'[ \t]+LAYER {lname} ;\n(?:[ \t]+RECT [^\n]+\n)+')
+            obs_tail = pat.sub('', obs_tail)
+        end_obs = obs_tail.index('  END\n')
+        ins = ''
+        for lname in ('Metal1', 'Metal2', 'Metal3', 'Metal4'):
+            if new_layers[lname]:
+                ins += f'      LAYER {lname} ;\n' + ''.join(
+                    f'        RECT {x1:.3f} {y1:.3f} {x2:.3f} {y2:.3f} ;\n'
+                    for x1, y1, x2, y2 in new_layers[lname]
+                )
+        lef_p.write_text(lef_txt[:obs_idx] + obs_tail[:end_obs] + ins + obs_tail[end_obs:])
 
 
 def main() -> None:
