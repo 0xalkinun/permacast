@@ -403,17 +403,17 @@ Table~\ref{tab:prior} compares Permacast against published mask-ROM~\cite{watana
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.85\textwidth]{figs/fig7_system_energy.pdf}
+  \includegraphics[width=0.79\textwidth]{figs/fig7_system_energy.pdf}
   \caption{System-level energy waterfalls and cross-platform comparison. (a)~True active-window SAIF 3-domain waterfalls at 5.0\,V and 3.3\,V showing Mode~4 ICG clock-tree savings ($352.6 \to 281.1\,\mu\mathrm{J}$ on Driving), full-chip savings of $17.1\text{--}33.0\%$, and combinational MAC power drops ($-12.8\%$ to $-29.7\%$). (b)~Per-step energy versus measured 1-core Intel i7-12700KF (RAPL) and NVIDIA RTX~3090 (NVML at $B=1$ and $B=1{,}024$).}
   \label{fig:energy}
 \end{figure*}
 
 \begin{table*}[t]
   \centering
-  \caption{Comparison with Published Mask-ROM and SRAM Neural Accelerators (Verified Published Specifications)}
+  \caption{Comparison with Published Mask-ROM and SRAM Neural Accelerators (Verified Specs; Macro Density at 5.0/3.3\,V)}
   \label{tab:prior}
   \footnotesize
-  \setlength{\tabcolsep}{3pt}
+  \setlength{\tabcolsep}{2.1pt}
   \begin{tabular}{@{}lcccccc@{}}
     \toprule
     Design & Scope & Node / PDK & Memory & Capacity / Density & Key Metric & Weight Co-Design \\
@@ -421,7 +421,7 @@ Table~\ref{tab:prior} compares Permacast against published mask-ROM~\cite{watana
     Watanabe et al.~\cite{watanabe2026maskrom} & Macro & 3\,nm FinFET & 1T ROM & $1.8\,\mathrm{Mb}$ macro & $+13.8\%$ speed gain & Post-hoc signing \\
     Yin et al.~\cite{yin2024romcim} & Macro & 65\,nm CMOS & CiROM & $3{,}984\,\mathrm{kb/mm}^2$ & $56.3\,\mathrm{GOPS}$ @ $345.3\,\mu\mathrm{W}$ & Fixed ROM + CiM \\
     Chen et al.~\cite{chen2017eyeriss} & Full-Chip & 65\,nm CMOS & 6T SRAM & $181.5\,\mathrm{kB}$ / 168 PEs & $278\,\mathrm{mW}$, $35\,\mathrm{fps}$ AlexNet & Zero-skip dataflow \\
-    \textbf{Permacast (Ours)} & \textbf{Full-Chip} & \textbf{180\,nm open} & \textbf{1T NOR} & \textbf{4.17--4.34\,Mb} ($585/1{,}053\,\mathrm{kb/mm}^2$ macro, 5/3.3\,V) & \textbf{97.3--142.3\,$\mu$J/step (3.3\,V)} & \textbf{QAT+\texttt{sym}$k$+sparse} \\
+    \textbf{Permacast (Ours)} & \textbf{Full-Chip} & \textbf{180\,nm open} & \textbf{1T NOR} & \textbf{4.17--4.34\,Mb} ($585/1{,}053\,\mathrm{kb/mm}^2$) & \textbf{97.3--142.3\,$\mu$J/step (3.3\,V)} & \textbf{QAT+\texttt{sym}$k$+sparse} \\
     \bottomrule
   \end{tabular}
 \end{table*}
