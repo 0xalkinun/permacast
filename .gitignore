@@ -4,3 +4,5 @@ out/
 *.pc
 .venv/
 wandb/
+!paper/data/
+!paper/data/**
