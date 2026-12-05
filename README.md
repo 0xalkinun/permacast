@@ -1,6 +1,5 @@
 # Permacast
 
-[![test](https://github.com/0xalkinun/permacast/actions/workflows/test.yml/badge.svg)](https://github.com/0xalkinun/permacast/actions/workflows/test.yml)
 
 Permacast is an open-source compiler that turns a trained neural network into a
 chip that *is* that model. The weights are built into the chip as read-only
