@@ -141,7 +141,7 @@ Table~\ref{tab:coding} evaluates seven lossless coding schemes under exact 5.0\,
 
 \begin{table*}[t]
   \centering
-  \caption{Lossless Coding Baseline Comparison (5.0\,V BSIM3 Array Energy per Row-Read in fJ, Occupancy $p_0$, and Ratio vs.\ \texttt{raw\_2s})}
+  \caption{Lossless Coding Baseline Comparison (Expected 5.0\,V BSIM3 Array Energy per Bitline Read in fJ/arr-bit, Occupancy $p_0$, and Ratio vs.\ \texttt{raw\_2s})}
   \label{tab:coding}
   \footnotesize
   \setlength{\tabcolsep}{4pt}
@@ -166,7 +166,7 @@ Table~\ref{tab:coding} evaluates seven lossless coding schemes under exact 5.0\,
 \subsection{Differentiable Transistor-Deletion Regularization}
 \label{sec:qat_method}
 
-To co-optimize weight distributions with the mask-ROM array, we augment straight-through QAT~\cite{bengio2013ste} with a differentiable NMOS-occupancy penalty. Let $v = w / s \in [-2^{k-1}, 2^{k-1}-1]$ denote a pre-rounding scaled weight for step size~$s$. Under the canonical zero-peaked \texttt{sym3} assignment (Fig.~\ref{fig:circuit}a: $0 \mapsto \texttt{111}_2$ [0~NMOS], $\{-2, -1, +1\} \mapsto$ 1~NMOS, $\{-3, +2, +3\} \mapsto$ 2~NMOS, $-4 \mapsto \texttt{000}_2$ [3~NMOS]), each integer level $q \in \{-4,\dots,3\}$ carries an exact transistor cost $c_{\mathrm{sym}3}(q) \in \{0,1,2,3\}$. In the forward pass we evaluate the exact integer NMOS count $c_{\mathrm{sym}k}(\mathrm{round}(v))$, paired in the backward pass with a smooth sum-of-sigmoids staircase STE ($\sum_i \sigma(2(v - \tau_i))$ centered at the half-integer step boundaries, with $\tau \in \{-3.5, -2.5, -0.5, +0.5, +1.5\}$ for $k=3$). Dividing by $k|\mathcal{W}|$ normalizes the penalty to mean NMOS occupancy $p_0 \in [0, 1]$:
+To co-optimize weight distributions with the mask-ROM array, we augment straight-through QAT~\cite{bengio2013ste} with a differentiable NMOS-occupancy penalty. Let $v = w / s \in [-2^{k-1}, 2^{k-1}-1]$ denote a pre-rounding scaled weight for step size~$s$. Under the canonical zero-peaked \texttt{sym3} assignment (Fig.~\ref{fig:circuit}a: $0 \mapsto \texttt{111}_2$ [0~NMOS], $\{-2, -1, +1\} \mapsto$ 1~NMOS, $\{-3, +2, +3\} \mapsto$ 2~NMOS, $-4 \mapsto \texttt{000}_2$ [3~NMOS]), each integer level $q \in \{-4,\dots,3\}$ carries an exact transistor cost $c_{\mathrm{sym}3}(q) \in \{0,1,2,3\}$. In the forward pass we evaluate the exact integer NMOS count $c_{\mathrm{sym}k}(\mathrm{round}(v))$, paired in the backward pass with a smooth sum-of-sigmoids staircase STE ($\sum_i \sigma(2\,\mathrm{sgn}(\tau_i)(v - \tau_i))$ centered at the half-integer step boundaries $\tau \in \{-3.5, -2.5, -0.5, +0.5, +1.5\}$ for $k=3$, giving positive pull toward zero on both sides). Dividing by $k|\mathcal{W}|$ normalizes the penalty to mean NMOS occupancy $p_0 \in [0, 1]$:
 \begin{equation}
   \mathcal{L}_{\mathrm{total}} = \mathcal{L}_{\mathrm{task}} + \frac{\lambda}{k|\mathcal{W}|} \sum_{w \in \mathcal{W}} c_{\mathrm{sym}k}\!\bigl(\mathrm{clip}(v, -2^{k-1}, 2^{k-1}\!-\!1)\bigr).
   \label{eq:loss}
@@ -206,7 +206,7 @@ In matched-budget training from scratch (Table~\ref{tab:qat}), co-designed QAT p
   \setlength{\tabcolsep}{3.5pt}
   \begin{tabular}{@{}llcccccc@{}}
     \toprule
-    Workload & Configuration & Task Quality & $p_0$ & $\Delta$NMOS & $E_{\mathrm{arr}}$ 5\,V (fJ) & $E_{\mathrm{arr}}$ 3.3\,V (fJ) & 5\,V / 3.3\,V \\
+    Workload & Configuration & Task Quality & $p_0$ & $\Delta$NMOS & $E_{\mathrm{arr}}$ 5\,V (fJ/bit) & $E_{\mathrm{arr}}$ 3.3\,V (fJ/bit) & 5\,V / 3.3\,V \\
     \midrule
     \multirow{3}{*}{\shortstack[l]{Driving 5k\\(comma2k19)}}
       & $\lambda{=}0$ raw / code & $51.59\,\mathrm{cm}$ MAE & $0.6448{\to}0.2203$ & $-65.8\%$ & $3{,}649{\to}836.4$ & $1{,}248{\to}267.7$ & $4.36\times$ / $4.66\times$ \\
