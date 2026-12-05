@@ -13,14 +13,16 @@ source, the test results and, on open processes, the chip layout. We publish
 every measurement against a tuned CPU and a GPU running the same model,
 including the ones we lose.
 
+**Paper:** *Transistor-Deletion Co-Design: Physics, Coding, and Physical Closure of Multi-Megabit 1T NOR Mask-ROM Neural Accelerators* ([PDF](paper/main.pdf) | [LaTeX source](paper/main.tex) | [figure script](paper/make_figs.py)).
+
 ## Three first-class models
 
 Everything runs through the same integer specification ([SPEC.md](SPEC.md)),
 compiler ([compile.py](compile.py)), and bit-exact verifier ([golf.py](golf.py)):
 
-- **Language modeling (`stories`)**: byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**, and laid out as a full **4.13 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `0.865 bpb`, `10×` `--encode auto --icg` 1T NOR ROM + `13×` foundry SRAM, `30.1 MHz`, `0` KLayout deep-mode DRC, `0` hold viols across all 9 corners, `383.7 µJ/byte` @ 5V / `160.1 µJ` @ 3.3V, bit-exact 9/9 UART GL-sim)**.
-- **Zero-search chess (`chess`)**: 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and laid out as a full **4.10 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `8×` `--encode auto --icg` 1T NOR ROM + `7×` foundry SRAM, `37.2 MHz`, `0` KLayout deep-mode DRC, `0` hold viols across all 9 corners, `238.4 µJ/move` @ 5V / `97.9 µJ` @ 3.3V, bit-exact 3/3 UART GL-sim)**.
-- **Camera-to-trajectory driving (`driving`)**: 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**, and laid out via **Transistor-Deletion QAT (`driving-gf180-qat`, `48.2 cm`, `-86.1%` physical ROM NMOS) + per-bank `--icg` clock gating** on **`12.92 mm²` GF180MCU (`34.5 MHz` = `1,056 fps`, `0` KLayout deep-mode DRC, `0` hold viols across all 9 corners, `251.8 µJ/frame` @ 5V / `108.3 µJ` @ 3.3V, bit-exact 2/2 UART GL-sim)**.
+- **Language modeling (`stories`)**: byte-level TinyStories generation (`in x 256` → next byte), down to **0.770 bpb** on K7, hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `455 nJ/byte`)** and **`4×2` (`0.268 mm²`, `2.730 bpb`, `633 nJ/byte`)**, and laid out as a full **4.30 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `0.865 bpb`, `10×` `--encode auto --icg` 1T NOR ROM + `13×` foundry SRAM, `30.1 MHz` tt / `16.8 MHz` ss, `0` KLayout deep-mode DRC, `0` top-level hold viols across all 9 corners, active-window SAIF `410.9 µJ/byte` @ 5V / `159.9 µJ` @ 3.3V lossless and `361.5 / 142.3 µJ` converged QAT, bit-exact 9/9 UART GL-sim)**.
+- **Zero-search chess (`chess`)**: 1-step board-to-move chess trained on Lichess Stockfish evaluations (`in x 780 0 1` → 1,858 UCI moves), reaching **39.91% top-1** Stockfish accuracy (winning/drawing vs. Stockfish 19 Elo 1700–1900 with zero tree search), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`2×2` (`0.132 mm²`, `1.84 mW`, `236 nJ/move`)**, and laid out as a full **4.17 Mbit 180 nm GF180MCU `wafer.space` 1×1 chip (`12.92 mm²`, `8×` `--encode auto --icg` 1T NOR ROM + `7×` foundry SRAM, `37.2 MHz` tt / `21.2 MHz` ss, `0` KLayout deep-mode DRC, `0` top-level hold viols across all 9 corners, active-window SAIF `293.9 µJ/move` @ 5V / `113.7 µJ` @ 3.3V lossless and `247.4 / 97.3 µJ` converged QAT, bit-exact 3/3 UART GL-sim)**.
+- **Camera-to-trajectory driving (`driving`)**: 20 Hz highway camera frames from `comma2k19` (`in x 512 -128 127` → 6 future lateral path waypoints in cm, +0.5s to +3.0s ahead), down to **46.6 cm MAE** (**14.8 cm** at 1 s) on unseen highway routes (standalone, zero KD), hardened to DRC/LVS-clean 130 nm IHP SG13G2 GDSII in **`3×2` (`0.200 mm²`, `64.3 cm`, `75 nJ/frame`)** and **`4×2` (`0.268 mm²`, `62.6 cm`, `120 nJ/frame`)**, and laid out via **Transistor-Deletion QAT (`driving-gf180-qat`, `4.34 Mbit`, `48.2 cm`, `-82.5%` NMOS vs. baseline raw / `-86.1%` vs. own unencoded QAT) + per-bank `--icg` clock gating** on **`12.92 mm²` GF180MCU (`34.6 MHz` tt / `19.5 MHz` ss, `0` KLayout deep-mode DRC, `0` top-level hold viols across all 9 corners, 3-level hierarchical LVS PASS, active-window SAIF `281.1 µJ/frame` @ 5V / `112.3 µJ` @ 3.3V, bit-exact 2/2 UART GL-sim)**.
 
 See [GOLF.md](GOLF.md) for all 12 verified silicon-tier champions and [BENCH.md](BENCH.md) for CPU, GPU, FPGA, 130 nm, and 180 nm ASIC measurements.
 
@@ -48,6 +50,7 @@ short program of integer operations.
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines (`--write-bench` for [BENCH.md](BENCH.md)) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
+| [paper](paper) | 12-page arXiv preprint ([main.pdf](paper/main.pdf)), LaTeX source, bibliography, and vector figure generator |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation
@@ -128,7 +131,7 @@ and wrap with [boards/tt-ihp.v](boards/tt-ihp.v). For megabit `wafer.space`
 GF180MCU chips, [boards/gf180_rom.py](boards/gf180_rom.py) compiles `.hex`
 weight banks into transistor-minimal 1T diffusion-programmed NOR mask-ROM
 macros (`--encode auto`: balanced symbol coding + bitline polarity inversion,
-segmented Poly2, GDSII, SPICE, LEF, BSIM3-calibrated Liberty, and Verilog),
+segmented Poly2, 24-segment balanced `PRE_B` zero-DRV bank closure, GDSII, SPICE, LEF, BSIM3-calibrated Liberty, and Verilog),
 paired with differentiable Transistor-Deletion QAT (`--nmos-reg` in `train*.py`).
 [boards/gf180_chip.py](boards/gf180_chip.py) assembles all three `GF180` domains
 (`chess-gf180`, `driving-gf180-qat`, `mingru6-gf180`) with foundry
