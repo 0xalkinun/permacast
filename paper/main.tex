@@ -456,7 +456,7 @@ Code, scripts, paper data, and sources are at \url{https://github.com/0xalkinun/
 # 1. Driving QAT (d=240, ffn=256, 5k, lambda=25)
 python3 train_driving.py data/driving-train.bin \
   data/driving-valid.bin out/drv.pc --units 240 \
-  --ffn 256 --steps 5000 --nmos-reg 25
+  --ffn 256 --spatial --steps 5000 --nmos-reg 25
 # 2. Zero-DRV 768 Kb ROM & 12.92 mm^2 GF180 chip
 python3 boards/gf180_chip.py out/drv.pc -o out/chip \
   --max-bank-bits 786432 --voltage 5p0 \

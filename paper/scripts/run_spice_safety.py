@@ -22,7 +22,7 @@ import argparse
 import time
 from pathlib import Path
 
-OUT_DIR = Path('/home/alkin/Desktop/permacast/out/paper1_v3/circuit_safety')
+OUT_DIR = Path(__file__).resolve().parents[2] / 'out/paper1_v3/circuit_safety'
 WORK_DIR = OUT_DIR / 'spice_work'
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 
