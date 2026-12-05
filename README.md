@@ -49,7 +49,7 @@ short program of integer operations.
 | [test.py](test.py) | Tests everything against the reference |
 | [bench.py](bench.py) | Measures chips against CPU and GPU baselines (`--write-bench` for [BENCH.md](BENCH.md)) |
 | [golf.py](golf.py) | Verifies and scores [GOLF.md](GOLF.md) entries across all three tasks |
-| [paper](paper) | 12-page arXiv preprint ([main.pdf](paper/main.pdf)), LaTeX source, bibliography, and vector figure generator |
+| [paper](paper) | 12-page arXiv preprint ([main.pdf](paper/main.pdf)), LaTeX source, bibliography, figure generator, canonical data (`paper/data/`), and evaluation/audit scripts (`paper/scripts/`) |
 
 The reference needs Python and NumPy, training and the GPU baseline need
 PyTorch, the CPU baseline and the tests need a C compiler, and simulation

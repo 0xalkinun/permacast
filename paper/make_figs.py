@@ -31,8 +31,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-MASTER_PATH = ROOT / 'out/paper1_v3/master_paper1_data.json'
-GDS_CROPS_DIR = ROOT / 'out/paper1_v2/gds_crops'
+MASTER_PATH = ROOT / 'paper/data/master_paper1_data.json'
+GDS_CROPS_DIR = ROOT / 'paper/data/gds_crops'
 OUT_DIR = ROOT / 'paper/figs'
 
 # Restrained Okabe-Ito / IEEE JSSC academic palette
