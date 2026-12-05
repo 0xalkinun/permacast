@@ -540,7 +540,7 @@ def make_fig2(data: dict) -> Path:
              fc='white', ec=NAVY, title_c=NAVY, sub_c=SLATE, title_fs=5.9, sub_fs=4.9, title_y=0.70, sub_y=0.25)
 
     # Right column inside (a): Foundry SRAMs + Hardened Mask-ROM Banks
-    draw_box(32.4, 19.8, 12.2, 9.2, 'Foundry SRAMs', '7–13× 512×8\n(12× Driving)\nactivations/state',
+    draw_box(32.4, 19.8, 12.2, 9.2, 'Foundry SRAMs', '7–13× 256×8/512×8\n(14–48 Kb total)\nactivations/state',
              fc='#FFFBF0', ec=GOLD, title_c='#8A5A00', sub_c=SLATE, lw=1.05, title_y=0.75, sub_y=0.35)
 
     # Stacked shadow cards for 8-10 ROM Banks
@@ -1280,7 +1280,7 @@ def make_fig6(data: dict) -> Path:
     ax_e.set_title(
         f'(e) Transistor-Deleted QAT (Driving b1, {meta_e["bbox_um"]["width"]:.1f}x{meta_e["bbox_um"]["height"]:.1f} µm)\n'
         f'{meta_e["nmos_count"]} / {meta_e["total_bitcells"]} NMOS ({meta_e["p0_pct"]:.2f}%, '
-        f'-{fmt_hu(meta_e["deleted_pct"], 1)}% deleted)',
+        f'{fmt_hu(meta_e["deleted_pct"], 1)}% omitted)',
         fontsize=6.7, fontweight='bold', color=CRIMSON, pad=3.2, linespacing=1.18,
     )
 
