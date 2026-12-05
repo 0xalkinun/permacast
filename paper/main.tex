@@ -347,7 +347,7 @@ On the sparse Driving QAT die (baseline bank macro), we completed 3-level hierar
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.79\textwidth]{figs/fig6_silicon_dies_and_crops.pdf}
+  \includegraphics[width=0.73\textwidth]{figs/fig6_silicon_dies_and_crops.pdf}
   \caption{Signed-off 12.92\,mm$^2$ GF180MCU accelerator dies and equal-scale GDSII array crops. (a--c)~Full-chip layouts for Chess (lossless: $293.9 / 113.7\,\mu\mathrm{J}$), Driving QAT ($281.1 / 112.3\,\mu\mathrm{J}$, 3-level LVS PASS), and Language (lossless: $410.9 / 159.9\,\mu\mathrm{J}$), all passing deep KLayout DRC with zero errors and bit-exact UART GL-sim. (d--e)~Equal-scale $18.1 \times 19.4\,\mu\mathrm{m}$ GDSII crops from matrix banks \texttt{b0} (Chess, $120/240$ NMOS) and \texttt{b1} (Driving QAT, $21/240$ NMOS, $91.3\%$ omitted).}
   \label{fig:dies}
 \end{figure*}
@@ -403,7 +403,7 @@ Table~\ref{tab:prior} compares Permacast against published mask-ROM~\cite{watana
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.79\textwidth]{figs/fig7_system_energy.pdf}
+  \includegraphics[width=0.75\textwidth]{figs/fig7_system_energy.pdf}
   \caption{System-level energy waterfalls and cross-platform comparison. (a)~True active-window SAIF 3-domain waterfalls at 5.0\,V and 3.3\,V showing Mode~4 ICG clock-tree savings ($352.6 \to 281.1\,\mu\mathrm{J}$ on Driving), full-chip savings of $17.1\text{--}33.0\%$, and combinational MAC power drops ($-12.8\%$ to $-29.7\%$). (b)~Per-step energy versus measured 1-core Intel i7-12700KF (RAPL) and NVIDIA RTX~3090 (NVML at $B=1$ and $B=1{,}024$).}
   \label{fig:energy}
 \end{figure*}
