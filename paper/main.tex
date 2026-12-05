@@ -13,6 +13,8 @@
 \usepackage{fancyvrb}
 \usepackage[hidelinks]{hyperref}
 \usepackage{microtype}
+\raggedbottom
+\pagestyle{plain}
 
 \begin{document}
 
@@ -25,6 +27,7 @@
 }
 
 \maketitle
+\thispagestyle{plain}
 
 \begin{abstract}
 In a single-transistor (1T) diffusion-programmed NOR mask-ROM, logic~\texttt{1} omits the pull-down NMOS transistor while logic~\texttt{0} places one on the bitline. Omitting that transistor removes both a discharge event and its drain capacitance, making bitline energy quadratic in NMOS occupancy~$p_0$. Sparsity-inducing quantization-aware training (QAT) runs counter to this physics: clustering two's-complement weights near zero (\texttt{000}$_2$) packs bitlines with pull-downs and raises 5.0\,V array energy by $+35.3\%$ to $+126.1\%$. Permacast closes this gap on open 180\,nm \texttt{gf180mcuD} by combining empirical symbol coding (\texttt{sym}$k$), static pre-capture bitline inversion (\texttt{col\_inv}), and differentiable NMOS-occupancy QAT. Across Chess, Language, Driving, and 2--4-bit CIFAR-10 ResNet-20 (3-seed \texttt{W3A8}), co-design deletes $51.2\text{--}83.6\%$ of baseline transistors and cuts BSIM3 array energy $2.59\text{--}8.99\times$ at near-matched ($\le 0.6\%$) or improved quality. Deleting over $80\%$ of transistors exposes four coupled hazards: Metal2 Miller crosstalk ($64.4\%$~$V_{DD}$ droop), polysilicon plasma antennas (\texttt{ANT.1} up to $2{,}455.1$), CMP diffusion underflow (\texttt{DCF.1b}), and bank clock-tree dominance. We resolve crosstalk, antennas, and clock dominance via standalone weak PMOS keepers, 16-column segmented Poly2 wordlines, and dual-ICG gating, close 9-corner electrical DRVs on a standalone 24-segment precharge bank, and quantify a $3.22\%$ bare-core \texttt{COMP} gap after open dummy fill. Three hardened $12.92\,\mathrm{mm}^2$ dies pass deep KLayout DRC, 9-corner top-level hold signoff, 3-level LVS (Driving QAT), and bit-exact UART simulation, reaching $247.4\text{--}361.5\,\mu\mathrm{J}$/step at 5.0\,V ($97.3\text{--}142.3\,\mu\mathrm{J}$ at 3.3\,V) in active-window SAIF OpenSTA and beating a 1-core i7-12700KF ($1.29\text{--}1.54\times$) and 1-stream RTX~3090 ($15.1\text{--}18.2\times$).
