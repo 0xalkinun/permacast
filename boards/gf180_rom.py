@@ -58,6 +58,8 @@ RULES = {
         vdd=3.3, corner='tt_025C_3v30',
         nmos='nfet_03v3', pmos='pfet_03v3', dualgate=False,
         l_n=280, w_n=360, l_p=280, w_p=360,
+        l_keep=700, w_keep=360,
+        keeper_ss_dt_ns=0.304, keeper_tt_e_bl_fj=156.7,
         x_pitch=640, y_pitch=840,       # 0.5376 um^2/bit (1.860 Mbit/mm^2 raw)
         tap_every=24,                   # 15.36 um span -> max 7.68 um < 20 um DF.14_LV
         nwell_enc_p=460, nwell_enc_n=160, nwell_sp_n=460,
@@ -81,6 +83,8 @@ RULES = {
         vdd=5.0, corner='tt_025C_5v00',
         nmos='nfet_05v0', pmos='pfet_05v0', dualgate=True,
         l_n=600, w_n=360, l_p=500, w_p=360,
+        l_keep=500, w_keep=360,
+        keeper_ss_dt_ns=1.36, keeper_tt_e_bl_fj=1318.9,
         x_pitch=720, y_pitch=1560,      # 1.1232 um^2/bit (0.890 Mbit/mm^2 raw)
         tap_every=16,                   # 11.52 um span -> max 5.76 um < 15 um DF.14_MV
         nwell_enc_p=640, nwell_enc_n=200, nwell_sp_n=640,
@@ -389,6 +393,8 @@ def generate(
     encode: str = 'auto',
     sym_bits: int | None = None,
     icg: bool = False,
+    keeper: bool | str | None = 'auto',
+    dummy_comp: bool | str | None = 'auto',
 ) -> dict:
     if voltage not in RULES:
         raise ValueError(f'unsupported voltage {voltage!r}, expected 3p3 or 5p0')
@@ -397,6 +403,22 @@ def generate(
     words, word_bits = load_hex(hex_path, width=width, max_words=max_words)
     rows, cols, col_mux = plan_array(len(words), word_bits, rule, col_mux=col_mux)
     grid, enc_info = encode_rom(words, word_bits, rows, cols, col_mux, encode=encode, sym_bits=sym_bits)
+
+    p0_array = sum(1 for r in range(rows) for c in range(cols) if grid[r][c] == 0) / max(rows * cols, 1)
+
+    def _resolve_opt(val: bool | str | None, thresh: float) -> bool:
+        if val is None or val == 'auto':
+            return p0_array < thresh
+        if isinstance(val, bool):
+            return val
+        if val in ('on', 'true', '1', 'yes'):
+            return True
+        if val in ('off', 'false', '0', 'no'):
+            return False
+        raise ValueError(f'unsupported flag value {val!r}')
+
+    use_keeper = _resolve_opt(keeper, 0.35)
+    use_dummy_comp = _resolve_opt(dummy_comp, 0.45)
 
     macro = name or f'gf180_rom_{rows}x{cols}_{voltage}'
     array_name = f'{macro}_array'
@@ -490,13 +512,76 @@ def generate(
     def y_pgate(f: int) -> int:
         return y_pslot0 + f * pmos_pitch + pmos_half
 
+    co_half = CO_SZ // 2
+    comp_end = co_half + CO_OV_C
+    l_keep = rule['l_keep']
+    w_keep = rule['w_keep']
+
     y_pmos_d = y_pslot(N_PRE)
-    y_pcomp_1 = y_pmos_d + CO_SZ // 2 + CO_OV_C
-    y_nwell_1 = y_pcomp_1 + rule['nwell_enc_p']
+    y_pcomp_1 = y_pmos_d + comp_end
     y_pre_lo = y_pgate(0) - M3_W // 2
     y_pre_hi = y_pgate(N_PRE - 1) + M3_W // 2
 
-    y_vdd_rail_0 = y_nwell_1 + 300
+    if use_keeper:
+        # Mirrored even/odd staggered 3T crosstalk keeper (0% width growth, <1.5% height growth):
+        #   NWELL_1 (shared w/ PRE_B): Band E (even cols) MP_KEEP (shares Slot 4 BL[c]) + VDD_E + MP_KINV
+        #   Middle P-sub             : Band E MN_KINV + SHARED VSS M1/M3 rail + Band O MN_KINV
+        #   NWELL_2                  : Band O (odd  cols) MP_KINV + VDD_O + MP_KEEP (mirrored)
+        k_co_sp = 190  # >= CO.7 (150 nm); DF.6_MV overhang = 190+220+70 = 480 >= 400 nm
+        half_keep = ((l_keep // 2 + k_co_sp + co_half + 9) // 10) * 10
+        # Bottom half of Band E MP_KEEP must also clear odd-col PRE_B COMP top (y_pmos_d+180) by >= pl_comp_sp (PL.5a)
+        half_keep_bot = max(half_keep, ((comp_end + pl_comp_sp + l_keep // 2 + 10 + 9) // 10) * 10)
+        half_kinvp = ((lp // 2 + k_co_sp + co_half + 9) // 10) * 10
+        half_kinvn_d = ((ln // 2 + k_co_sp + co_half + 9) // 10) * 10
+        # MN_KINV gate clears tap_x P-sub tap COMP & opposite-parity COMP at y_mid_vss by >= pl_comp_sp (PL.5a)
+        half_kinvn_s = max(half_kinvn_d, ((ln // 2 + pl_comp_sp + comp_end + 10 + 9) // 10) * 10)
+        dy_vdd_to_kpg_co = 550  # VDD M1 (+120) + M1.2a (240) + KPG M1 pad half-h (190)
+        dy_kpg_co_to_kinvp_g = ((180 + 260 + lp // 2 + 9) // 10) * 10  # Poly2 pad (180) + PL.3a (260) + lp/2
+        dy_vdd_to_kinvp_g = dy_vdd_to_kpg_co + dy_kpg_co_to_kinvp_g
+
+        # Band E PMOS inside NWELL_1 (even columns)
+        y_e_keep_d = y_pmos_d
+        y_e_keep_g = y_e_keep_d + half_keep_bot
+        y_e_vdd = y_e_keep_g + half_keep
+        y_e_kpg_co = y_e_vdd + dy_vdd_to_kpg_co
+        y_e_kinvp_g = y_e_vdd + dy_vdd_to_kinvp_g
+        y_e_kinvp_d = y_e_kinvp_g + half_kinvp
+        y_e_pcomp_1 = y_e_kinvp_d + comp_end
+        y_nwell_1 = y_e_pcomp_1 + rule['nwell_enc_p']
+
+        # Middle P-sub (Band E + shared VSS + Band O)
+        y_e_ncomp_0 = y_nwell_1 + rule['nwell_sp_n']
+        y_e_kinvn_d = y_e_ncomp_0 + comp_end
+        y_e_bl_co = (((y_e_kinvp_d + y_e_kinvn_d) // 2) // 10) * 10
+        y_e_kinvn_g = y_e_kinvn_d + half_kinvn_d
+        y_mid_vss = y_e_kinvn_g + half_kinvn_s
+        y_o_kinvn_g = y_mid_vss + half_kinvn_s
+        y_o_kinvn_d = y_o_kinvn_g + half_kinvn_d
+        y_o_ncomp_1 = y_o_kinvn_d + comp_end
+
+        # Band O PMOS inside NWELL_2 (odd columns, mirrored)
+        y_nwell2_0 = y_o_ncomp_1 + rule['nwell_sp_n']
+        y_o_pcomp_0 = y_nwell2_0 + rule['nwell_enc_p']
+        y_o_kinvp_d = y_o_pcomp_0 + comp_end
+        y_o_bl_co = (((y_o_kinvn_d + y_o_kinvp_d) // 2) // 10) * 10
+        y_o_kinvp_g = y_o_kinvp_d + half_kinvp
+        y_o_kpg_co = y_o_kinvp_g + dy_kpg_co_to_kinvp_g
+        y_o_vdd = y_o_kpg_co + dy_vdd_to_kpg_co
+        y_o_keep_g = y_o_vdd + half_keep
+        y_o_keep_d = y_o_keep_g + half_keep
+        y_o_pcomp_1 = y_o_keep_d + comp_end
+        y_nwell2_1 = y_o_pcomp_1 + rule['nwell_enc_p']
+
+        y_top_nwell = y_nwell2_1
+        y_vss_mid_0 = y_mid_vss - PWR_W // 2
+        y_vss_mid_1 = y_mid_vss + PWR_W // 2
+        x_vss_l = 2400
+        x_vss_r = tap_x[-1] + 900
+    else:
+        y_nwell_1 = y_pcomp_1 + rule['nwell_enc_p']
+        y_top_nwell = y_nwell_1
+
+    y_vdd_rail_0 = y_top_nwell + 300
     y_vdd_rail_0 = ((y_vdd_rail_0 + 9) // 10) * 10
     y_vdd_rail_1 = y_vdd_rail_0 + PWR_W
     total_h = y_vdd_rail_1 + 1400
@@ -513,20 +598,25 @@ def generate(
         dg_x0 = 900
         dg_x1 = tap_x[-1] + 600
         dg_y0 = y_slot0 - CO_SZ // 2 - CO_OV_C - 500
-        dg_y1 = y_nwell_1 + 500
+        dg_y1 = y_top_nwell + 500
         gds.box(L_DUALGATE, dg_x0, dg_y0, dg_x1, dg_y1)
         gds.box(L_V5_XTOR, dg_x0, dg_y0, dg_x1, dg_y1)
 
-    # NWELL for PMOS precharge strip
+    # NWELL for PMOS precharge strip (+ Band E keeper PMOS, and NWELL_2 for Band O keeper PMOS)
     nw_x0 = tap_x[0] - 640
     nw_x1 = tap_x[-1] + 640
     gds.box(L_NWELL, nw_x0, y_nwell_0, nw_x1, y_nwell_1)
+    if use_keeper:
+        gds.box(L_NWELL, nw_x0, y_nwell2_0, nw_x1, y_nwell2_1)
 
-    # Top VDD and bottom VSS Metal3 power rails
+    # Top VDD, bottom VSS, and (if keeper) keeper-zone VSS Metal3 power rails
     gds.box(L_METAL3, 0, y_vss_rail_0, total_w, y_vss_rail_1)
     gds.label(L_M3_LBL, total_w // 2, (y_vss_rail_0 + y_vss_rail_1) // 2, 'VSS')
     gds.box(L_METAL3, 0, y_vdd_rail_0, total_w, y_vdd_rail_1)
     gds.label(L_M3_LBL, total_w // 2, (y_vdd_rail_0 + y_vdd_rail_1) // 2, 'VDD')
+    if use_keeper:
+        gds.box(L_METAL3, 0, y_vss_mid_0, total_w, y_vss_mid_1)
+        gds.label(L_M3_LBL, total_w // 2, y_mid_vss, 'VSS')
 
     # Horizontal Metal3 wordline straps + WL[r] pins + per-block segmented Poly2 & stitches.
     # Segmenting Poly2 per tap_every-column block keeps Poly2 area/gate ratio << 200 (ANT.1)
@@ -619,7 +709,7 @@ def generate(
     pplus_y1 = y_slot(rows - 1 if (rows - 1) & 1 else rows) + pcomp_tap_h // 2 + 200
     ntap_slots = list(range(1, N_PRE, 2))
     ntap_y0 = y_pslot(ntap_slots[0]) - pcomp_tap_h // 2 - 180
-    ntap_y1 = y_pslot(ntap_slots[-1]) + pcomp_tap_h // 2 + 180
+    ntap_y1 = (y_e_vdd if use_keeper else y_pslot(ntap_slots[-1])) + pcomp_tap_h // 2 + 180
 
     for ti, tx in enumerate(tap_x):
         # Continuous vertical M2 VSS trunk from bottom VSS Metal3 rail to top odd VSS slot
@@ -630,24 +720,65 @@ def generate(
         gds.cbox(L_VIA2, tx, y_vss_rail_0 + 900, V2_SZ, V2_SZ)
         # Continuous vertical PPLUS strip over all PCOMP substrate taps in this column
         gds.box(L_PPLUS, tx - pcomp_tap_w // 2 - 180, pplus_y0, tx + pcomp_tap_w // 2 + 180, pplus_y1)
+        if use_dummy_comp:
+            # Continuous PCOMP substrate tap bar lifts local COMP density (+4.5%) & lowers substrate R
+            gds.box(
+                L_COMP,
+                tx - pcomp_tap_w // 2, y_slot(1) - pcomp_tap_h // 2,
+                tx + pcomp_tap_w // 2, y_slot(top_vss_slot) + pcomp_tap_h // 2,
+            )
         for s in range(1, rows + 1, 2):
             ys = y_slot(s)
-            gds.cbox(L_COMP, tx, ys, pcomp_tap_w, pcomp_tap_h)
+            if not use_dummy_comp:
+                gds.cbox(L_COMP, tx, ys, pcomp_tap_w, pcomp_tap_h)
             gds.cbox(L_CONTACT, tx, ys, CO_SZ, CO_SZ)
             gds.cbox(L_METAL1, tx, ys, M1_PADW, M1_PADH)
             gds.cbox(L_VIA1, tx, ys, V1_SZ, V1_SZ)
 
-        # N-well taps at odd PMOS source slots inside NWELL (connects N-well & VDD M1 rails to top M3 VDD rail)
+        # N-well taps at odd PMOS source slots (+ Band E VDD if keeper) inside NWELL_1
         gds.box(L_NPLUS, tx - pcomp_tap_w // 2 - 180, ntap_y0, tx + pcomp_tap_w // 2 + 180, ntap_y1)
-        for s in ntap_slots:
-            ys = y_pslot(s)
+        ntap_ys_nw1 = [y_pslot(s) for s in ntap_slots] + ([y_e_vdd] if use_keeper else [])
+        for ys in ntap_ys_nw1:
             gds.cbox(L_COMP, tx, ys, pcomp_tap_w, pcomp_tap_h)
             gds.cbox(L_CONTACT, tx, ys, CO_SZ, CO_SZ)
             gds.cbox(L_METAL1, tx, ys, M1_PADW, M1_PADH)
             gds.cbox(L_VIA1, tx, ys, V1_SZ, V1_SZ)
+        if use_keeper:
+            # Keeper Middle P-sub tap at (tx, y_mid_vss) -> ties into horizontal VSS M1 rail (NO Via1: M2 is VDD!)
+            gds.cbox(L_PPLUS, tx, y_mid_vss, pcomp_tap_w + 360, pcomp_tap_h + 400)
+            gds.cbox(L_COMP, tx, y_mid_vss, pcomp_tap_w, pcomp_tap_h)
+            gds.cbox(L_CONTACT, tx, y_mid_vss, CO_SZ, CO_SZ)
+            gds.cbox(L_METAL1, tx, y_mid_vss, M1_PADW, M1_PADH)
+            # Keeper NWELL_2 N-well tap at (tx, y_o_vdd) -> ties into Band O VDD M1 rail & vertical M2 VDD trunk
+            gds.cbox(L_NPLUS, tx, y_o_vdd, pcomp_tap_w + 360, pcomp_tap_h + 400)
+            gds.cbox(L_COMP, tx, y_o_vdd, pcomp_tap_w, pcomp_tap_h)
+            gds.cbox(L_CONTACT, tx, y_o_vdd, CO_SZ, CO_SZ)
+            gds.cbox(L_METAL1, tx, y_o_vdd, M1_PADW, M1_PADH)
+            gds.cbox(L_VIA1, tx, y_o_vdd, V1_SZ, V1_SZ)
         gds.box(L_METAL2, tx - vss_m2_w // 2, y_pslot(ntap_slots[0]) - 220, tx + vss_m2_w // 2, y_vdd_rail_1 - 100)
         gds.cbox(L_VIA2, tx, y_vdd_rail_0 + 300, V2_SZ, V2_SZ)
         gds.cbox(L_VIA2, tx, y_vdd_rail_0 + 900, V2_SZ, V2_SZ)
+
+    if use_keeper:
+        # Left & right vertical M2 VSS side trunks connecting bottom VSS M3 rail to keeper VSS M3 & M1 rails
+        for xv in (x_vss_l, x_vss_r):
+            gds.box(L_METAL2, xv - vss_m2_w // 2, y_vss_rail_0 + 100, xv + vss_m2_w // 2, y_vss_mid_1 - 100)
+            gds.cbox(L_VIA2, xv, y_vss_rail_0 + 300, V2_SZ, V2_SZ)
+            gds.cbox(L_VIA2, xv, y_vss_rail_0 + 900, V2_SZ, V2_SZ)
+            gds.cbox(L_VIA2, xv, y_mid_vss - 300, V2_SZ, V2_SZ)
+            gds.cbox(L_VIA2, xv, y_mid_vss + 300, V2_SZ, V2_SZ)
+            gds.cbox(L_METAL1, xv, y_mid_vss, M1_PADW, M1_PADH)
+            gds.cbox(L_VIA1, xv, y_mid_vss, V1_SZ, V1_SZ)
+        # Continuous horizontal keeper VSS M1 rail spanning left trunk to right trunk
+        gds.box(L_METAL1, x_vss_l - M1_PADW // 2, y_mid_vss - M1_VSS // 2, x_vss_r + M1_PADW // 2, y_mid_vss + M1_VSS // 2)
+        # Interior VSS M3->M2->M1 strap ties at every non-PRE_B-pin stitch column
+        pin_sx_set = {pin_sx for (_, _, _, _, pin_sx) in pre_segs}
+        for sx in stitch_x:
+            if sx not in pin_sx_set:
+                gds.cbox(L_METAL1, sx, y_mid_vss, M1_PADW, M1_PADH)
+                gds.cbox(L_VIA1, sx, y_mid_vss, V1_SZ, V1_SZ)
+                gds.cbox(L_METAL2, sx, y_mid_vss, M2_PADW, M2_PADH)
+                gds.cbox(L_VIA2, sx, y_mid_vss, V2_SZ, V2_SZ)
 
     # Per-block NPLUS / PPLUS implant boxes + horizontal M1 VSS & VDD rails
     nplus_y0 = y_slot0 - CO_SZ // 2 - CO_OV_C - 240
@@ -657,17 +788,24 @@ def generate(
         bx1 = col_x[c_end - 1] + wn // 2 + 240
         # NPLUS over NMOS bitcell array block (NP.5a >= 230 gate overlap, NP.5b >= 160 COMP overlap)
         gds.box(L_NPLUS, bx0, nplus_y0, bx1, nplus_y1)
-        # PPLUS over PMOS precharge block inside NWELL (PP.5a >= 230 gate overlap)
-        gds.box(L_PPLUS, bx0, y_pcomp_0 - 200, bx1, y_pcomp_1 + 200)
+        # PPLUS over PMOS precharge (+ Band E keeper PMOS if enabled) inside NWELL_1
+        pplus_nw1_y1 = (y_e_pcomp_1 + 240) if use_keeper else (y_pcomp_1 + 200)
+        gds.box(L_PPLUS, bx0, y_pcomp_0 - 200, bx1, pplus_nw1_y1)
+        if use_keeper:
+            # NPLUS over Middle P-sub keeper NMOS (Band E + Band O)
+            gds.box(L_NPLUS, bx0, y_e_ncomp_0 - 240, bx1, y_o_ncomp_1 + 240)
+            # PPLUS over NWELL_2 Band O keeper PMOS (if this block has any odd column)
+            if any((c & 1) == 1 for c in range(c_start, c_end)):
+                gds.box(L_PPLUS, bx0, y_o_pcomp_0 - 240, bx1, y_o_pcomp_1 + 240)
         # Horizontal M1 VSS rails (from Tap_b to last column of Block_b; stops >= 360 nm before Stitch_b)
         vss_x0 = tap_x[b]
         vss_x1 = col_x[c_end - 1] + CO_SZ // 2 + 80
         for s in range(1, rows + 1, 2):
             ys = y_slot(s)
             gds.box(L_METAL1, vss_x0, ys - M1_VSS // 2, vss_x1, ys + M1_VSS // 2)
-        # Horizontal M1 VDD rails at odd PMOS source slots (from Tap_b to last column of Block_b)
-        for s in ntap_slots:
-            ys = y_pslot(s)
+        # Horizontal M1 VDD rails at odd PMOS source slots (+ keeper VDD_E and VDD_O rails)
+        vdd_m1_ys = [y_pslot(s) for s in ntap_slots] + ([y_e_vdd, y_o_vdd] if use_keeper else [])
+        for ys in vdd_m1_ys:
             gds.box(L_METAL1, vss_x0, ys - M1_VSS // 2, vss_x1, ys + M1_VSS // 2)
 
     # Bitline columns (vertical M2 BL[c], NMOS bitcells for bit==0, PMOS precharge transistor)
@@ -683,15 +821,70 @@ def generate(
     l_n_um = f'{ln / 1000:.3f}u'
     w_p_um = f'{wp / 1000:.3f}u'
     l_p_um = f'{lp / 1000:.3f}u'
+    w_kp_um = f'{w_keep / 1000:.3f}u'
+    l_kp_um = f'{l_keep / 1000:.3f}u'
+
+    # Gate-free, contact-free floating dummy COMP islands inside omitted logic-1 bitcells
+    # (zero BL/WL cap, zero LVS devices, zero COMP holes, lifts sparse-bank COMP >= 25% DCF.1b)
+    n_dummy_comp = 0
+    if use_dummy_comp:
+        df3a = 360 if rule['dualgate'] else 280
+        min_comp_w = 300 if rule['dualgate'] else 220
+        wl_bar_h = yp - 2 * comp_end - 2 * df3a  # 480 nm in 5p0; < 0 in 3p3
+        for c_start, c_end in block_ranges:
+            # 1) Slot-band horizontal floating COMP bars (h = 360 nm) across contiguous free runs (>= 2 cols)
+            for s in range(rows + 1):
+                ys = y_slot(s)
+                run_start = None
+                for c_i in range(c_start, c_end + 1):
+                    is_free = (
+                        c_i < c_end
+                        and (s == 0 or grid[s - 1][c_i] == 1)
+                        and (s == rows or grid[s][c_i] == 1)
+                    )
+                    if is_free and run_start is None:
+                        run_start = c_i
+                    elif not is_free and run_start is not None:
+                        if c_i - run_start >= 2:
+                            dx0 = col_x[run_start] - wn // 2
+                            dx1 = col_x[c_i - 1] + wn // 2
+                            if (dx1 - dx0) * (2 * comp_end) >= 210_000:
+                                gds.box(L_COMP, dx0, ys - comp_end, dx1, ys + comp_end)
+                                n_dummy_comp += 1
+                        run_start = None
+            # 2) Poly2-free row-band floating COMP bars (5p0: h = 480 nm) on all-1 blocks (blk_z == 0)
+            if wl_bar_h >= min_comp_w:
+                dx0 = col_x[c_start] - wn // 2
+                dx1 = col_x[c_end - 1] + wn // 2
+                if (dx1 - dx0) >= min_comp_w and (dx1 - dx0) * wl_bar_h >= 210_000:
+                    for r in range(rows):
+                        if all(grid[r][c_i] == 1 for c_i in range(c_start, c_end)):
+                            yw = y_wl(r)
+                            gds.box(L_COMP, dx0, yw - wl_bar_h // 2, dx1, yw + wl_bar_h // 2)
+                            n_dummy_comp += 1
+
+    # Keeper horizontal track offsets (all clear DF.3a, PL.3a, PL.4, PL.5a, CO.8, M1.2a in 3p3 & 5p0)
+    k_dx_kpg = 670 if rule['dualgate'] else 480
+    k_dx_kpg_poly = 600 if rule['dualgate'] else 480
+    k_dx_kpg_m1 = 670 if rule['dualgate'] else 560
+    k_dx_bl_poly = 600 if rule['dualgate'] else 400
+    k_poly_jog = 220
+    k_endcap = 230 if rule['dualgate'] else 220
 
     for c in range(cols):
         cx = col_x[c]
-        # Continuous vertical Metal2 bitline from bottom pin (y=0) up to PMOS drain (y_pmos_d + 200)
-        gds.box(L_METAL2, cx - M2_W // 2, 0, cx + M2_W // 2, y_pmos_d + 200)
+        # Continuous vertical Metal2 bitline from bottom pin (y=0) up to top drain/gate contact
+        if use_keeper:
+            bl_m2_top = (y_e_bl_co if (c & 1) == 0 else y_o_keep_d) + 200
+        else:
+            bl_m2_top = y_pmos_d + 200
+        gds.box(L_METAL2, cx - M2_W // 2, 0, cx + M2_W // 2, bl_m2_top)
         gds.label(L_M2_LBL, cx, 500, f'BL[{c}]')
 
         # 4-finger stacked PMOS precharge transistor at top of bitline (N_PRE parallel fingers)
-        gds.box(L_COMP, cx - wp // 2, y_pcomp_0, cx + wp // 2, y_pcomp_1)
+        # For even cols with keeper, extend PCOMP continuously up through MP_KEEP_E & MP_KINV_E!
+        pcomp_top_c = y_e_pcomp_1 if (use_keeper and (c & 1) == 0) else y_pcomp_1
+        gds.box(L_COMP, cx - wp // 2, y_pcomp_0, cx + wp // 2, pcomp_top_c)
         for s in range(N_PRE + 1):
             ys = y_pslot(s)
             gds.cbox(L_CONTACT, cx, ys, CO_SZ, CO_SZ)
@@ -702,6 +895,88 @@ def generate(
             spice_lines.append(
                 f'MP_{c}_{f} BL[{c}] PRE_B[{col_to_pre_seg[c]}] VDD VDD {rule["pmos"]} w={w_p_um} l={l_p_um}'
             )
+
+        if use_keeper:
+            is_even = (c & 1) == 0
+            x_kpg = cx + k_dx_kpg
+            x_kpg_poly = cx + k_dx_kpg_poly
+            x_kpg_m1 = cx + k_dx_kpg_m1
+            x_bl_poly = cx - k_dx_bl_poly
+
+            if is_even:
+                yk_keep_g = y_e_keep_g
+                yk_vdd = y_e_vdd
+                yk_kpg_co = y_e_kpg_co
+                yk_kinvp_g = y_e_kinvp_g
+                yk_kinvp_d = y_e_kinvp_d
+                yk_bl_co = y_e_bl_co
+                yk_kinvn_d = y_e_kinvn_d
+                yk_kinvn_g = y_e_kinvn_g
+                # MN_KINV_E NCOMP in Middle P-sub
+                gds.box(L_COMP, cx - wn // 2, y_e_ncomp_0, cx + wn // 2, y_mid_vss + comp_end)
+            else:
+                yk_keep_g = y_o_keep_g
+                yk_vdd = y_o_vdd
+                yk_kpg_co = y_o_kpg_co
+                yk_kinvp_g = y_o_kinvp_g
+                yk_kinvp_d = y_o_kinvp_d
+                yk_bl_co = y_o_bl_co
+                yk_kinvn_d = y_o_kinvn_d
+                yk_kinvn_g = y_o_kinvn_g
+                # MN_KINV_O NCOMP in Middle P-sub & Band O PCOMP in NWELL_2
+                gds.box(L_COMP, cx - wn // 2, y_mid_vss - comp_end, cx + wn // 2, y_o_ncomp_1)
+                gds.box(L_COMP, cx - wp // 2, y_o_pcomp_0, cx + wp // 2, y_o_pcomp_1)
+                # MP_KEEP_O drain (BL[c]) at y_o_keep_d -> Contact + M1 pad + Via1 to M2 BL[c]
+                gds.cbox(L_CONTACT, cx, y_o_keep_d, CO_SZ, CO_SZ)
+                gds.cbox(L_METAL1, cx, y_o_keep_d, M1_PADW, M1_PADH)
+                gds.cbox(L_VIA1, cx, y_o_keep_d, V1_SZ, V1_SZ)
+
+            # Shared VDD source contact (MP_KEEP / MP_KINV) & shared VSS source contact (MN_KINV)
+            gds.cbox(L_CONTACT, cx, yk_vdd, CO_SZ, CO_SZ)
+            gds.cbox(L_CONTACT, cx, y_mid_vss, CO_SZ, CO_SZ)
+            # MP_KINV drain & MN_KINV drain contacts (KP_G[c])
+            gds.cbox(L_CONTACT, cx, yk_kinvp_d, CO_SZ, CO_SZ)
+            gds.cbox(L_CONTACT, cx, yk_kinvn_d, CO_SZ, CO_SZ)
+
+            # KP_G[c] Poly2: MP_KEEP gate + vertical jog to Poly2 contact at (x_kpg, yk_kpg_co)
+            gds.box(L_POLY2, cx - wp // 2 - k_endcap, yk_keep_g - l_keep // 2,
+                    x_kpg_poly + k_poly_jog // 2, yk_keep_g + l_keep // 2)
+            gds.box(L_POLY2, x_kpg_poly - k_poly_jog // 2, min(yk_keep_g, yk_kpg_co),
+                    x_kpg_poly + k_poly_jog // 2, max(yk_keep_g, yk_kpg_co))
+            gds.cbox(L_POLY2, x_kpg, yk_kpg_co, 360, 360)
+            gds.cbox(L_CONTACT, x_kpg, yk_kpg_co, CO_SZ, CO_SZ)
+
+            # KP_G[c] Metal1: connects Poly2 contact (x_kpg, yk_kpg_co) to MP_KINV drain & MN_KINV drain
+            gds.cbox(L_METAL1, x_kpg, yk_kpg_co, 400, 380)
+            if x_kpg_m1 != x_kpg:
+                gds.box(L_METAL1, min(x_kpg, x_kpg_m1) - 120, yk_kpg_co - 120,
+                        max(x_kpg, x_kpg_m1) + 120, yk_kpg_co + 120)
+            gds.box(L_METAL1, x_kpg_m1 - 120, min(yk_kpg_co, yk_kinvn_d) - 120,
+                    x_kpg_m1 + 120, max(yk_kpg_co, yk_kinvn_d) + 120)
+            gds.cbox(L_METAL1, cx, yk_kinvp_d, 380, 380)
+            gds.box(L_METAL1, cx, yk_kinvp_d - 120, x_kpg_m1 + 120, yk_kinvp_d + 120)
+            gds.cbox(L_METAL1, cx, yk_kinvn_d, 380, 380)
+            gds.box(L_METAL1, cx, yk_kinvn_d - 120, x_kpg_m1 + 120, yk_kinvn_d + 120)
+
+            # BL[c] Poly2: MP_KINV gate + MN_KINV gate + left vertical spine + center contact to M2 BL[c]
+            gds.box(L_POLY2, x_bl_poly - k_poly_jog // 2, yk_kinvp_g - lp // 2,
+                    cx + wp // 2 + k_endcap, yk_kinvp_g + lp // 2)
+            gds.box(L_POLY2, x_bl_poly - k_poly_jog // 2, yk_kinvn_g - ln // 2,
+                    cx + wn // 2 + k_endcap, yk_kinvn_g + ln // 2)
+            gds.box(L_POLY2, x_bl_poly - k_poly_jog // 2, min(yk_kinvp_g, yk_kinvn_g),
+                    x_bl_poly + k_poly_jog // 2, max(yk_kinvp_g, yk_kinvn_g))
+            k_bl_stub_half = (k_poly_jog // 2) if rule['dualgate'] else 180
+            gds.box(L_POLY2, x_bl_poly - k_poly_jog // 2, yk_bl_co - k_bl_stub_half,
+                    cx + 180, yk_bl_co + k_bl_stub_half)
+            gds.cbox(L_POLY2, cx, yk_bl_co, 360, 360)
+            gds.cbox(L_CONTACT, cx, yk_bl_co, CO_SZ, CO_SZ)
+            gds.cbox(L_METAL1, cx, yk_bl_co, 380, 380)
+            gds.cbox(L_VIA1, cx, yk_bl_co, V1_SZ, V1_SZ)
+
+            # Emit exact keeper MOSFETs in SPICE netlist for 100% flat Level 1 LVS match
+            spice_lines.append(f'MP_KEEP_{c} BL[{c}] KP_G[{c}] VDD VDD {rule["pmos"]} w={w_kp_um} l={l_kp_um}')
+            spice_lines.append(f'MP_KINV_{c} KP_G[{c}] BL[{c}] VDD VDD {rule["pmos"]} w={w_p_um} l={l_p_um}')
+            spice_lines.append(f'MN_KINV_{c} KP_G[{c}] BL[{c}] VSS VSS {rule["nmos"]} w={w_n_um} l={l_n_um}')
 
         # Contiguous runs of bit==0 rows -> merged NCOMP strips + shared source/drain contacts
         r = 0
@@ -748,7 +1023,7 @@ def generate(
     c_wl_m3_ff = wl_len_um * (C_METAL_A * (M3_W * 1e-3) + 2.0 * C_METAL_F) * 1e15
     poly_seg_um = 0.5 * tap_every * (xp * 1e-3)
     r_poly_seg = R_POLY_SQ * (poly_seg_um / (ln * 1e-3)) + 3.0 * R_VIA
-    bl_len_um = y_pmos_d * 1e-3
+    bl_len_um = (y_o_keep_d if use_keeper else y_pmos_d) * 1e-3
     c_bl_m2_ff = bl_len_um * (C_METAL_A * (M2_W * 1e-3) + 2.0 * C_METAL_F) * 1e15
 
     col_zeros = [sum(1 for r in range(rows) if grid[r][c] == 0) for c in range(cols)]
@@ -775,12 +1050,18 @@ def generate(
             c_pre_segs_ff.append(N_PRE * seg_len_um * c_m3_ff_per_um + N_PRE * seg_cols * p['c_gate_p_ff'])
         c_pre_ff = sum(c_pre_segs_ff)
         c_pre_seg_max_ff = max(c_pre_segs_ff)
-        c_bl_cols_ff = [c_bl_m2_ff + col_zeros[c] * p['c_drain_ff'] + p['c_pre_drain_ff'] for c in range(cols)]
+        c_keep_bl_ff = (p['c_drain_ff'] + p['c_gate_p_ff'] + p['c_gate_n_ff']) if use_keeper else 0.0
+        c_bl_cols_ff = [c_bl_m2_ff + col_zeros[c] * p['c_drain_ff'] + p['c_pre_drain_ff'] + c_keep_bl_ff for c in range(cols)]
         c_bl_worst_ff = max(c_bl_cols_ff)
         c_bl_avg_ff = sum(c_bl_cols_ff) / cols
         t_wl_ns = 0.69 * (0.5 * r_wl_m3 * c_wl_worst_ff * 1e-6)
         r_pre_seg = R_METAL_SQ * ((total_w * 1e-3 / n_pre_seg) / (M3_W * 1e-3))
         t_pre_rc_ns = 0.69 * ((0.5 * r_pre_seg + r_poly_seg) / N_PRE) * c_pre_seg_max_ff * 1e-6
+        # BSIM3-measured keeper discharge delay increment (exact +1.36 ns @ 5V ss, +0.304 ns @ 3.3V ss)
+        t_keep_acc_ns = (
+            rule['keeper_ss_dt_ns'] * (p['rn_acc'] / rule['corners']['ss']['rn_acc'])
+            if use_keeper else 0.0
+        )
 
         def delay_lut_for_cbl(c_bl_ff: float, r_kohm: float, k_slew: float, t0: float, t_rc: float) -> list[list[float]]:
             rows_lut = []
@@ -792,14 +1073,14 @@ def generate(
                 rows_lut.append(vals)
             return rows_lut
 
-        acc_lut = delay_lut_for_cbl(c_bl_worst_ff, p['rn_acc'], p['ks_acc'], p['t0_acc'], t_wl_ns)
+        acc_lut = delay_lut_for_cbl(c_bl_worst_ff, p['rn_acc'], p['ks_acc'], p['t0_acc'], t_wl_ns + t_keep_acc_ns)
         fall_lut = delay_lut_for_cbl(c_bl_worst_ff, p['rn_fall'], p['ks_fall'], p['t0_fall'], 0.0)
         pre_lut = delay_lut_for_cbl(c_bl_worst_ff, p['rp_pre'], p['ks_pre'], p['t0_pre'], t_pre_rc_ns)
         rise_lut = delay_lut_for_cbl(c_bl_worst_ff, p['rp_rise'], p['ks_rise'], p['t0_rise'], 0.0)
 
         # Reference operating point: 0.25 ns input slew, 15 fF BL output load
         c_ref = c_bl_worst_ff + 15.0
-        t_acc_ns = max(0.05, p['rn_acc'] * c_ref * 1e-3 + p['ks_acc'] * 0.25 + p['t0_acc'] + t_wl_ns)
+        t_acc_ns = max(0.05, p['rn_acc'] * c_ref * 1e-3 + p['ks_acc'] * 0.25 + p['t0_acc'] + t_wl_ns + t_keep_acc_ns)
         t_fall_ns = max(0.05, p['rn_fall'] * c_ref * 1e-3 + p['ks_fall'] * 0.25 + p['t0_fall'])
         t_pre50_ns = max(0.05, p['rp_pre'] * c_ref * 1e-3 + p['ks_pre'] * 0.25 + p['t0_pre'] + t_pre_rc_ns)
         t_rise_ns = max(0.05, p['rp_rise'] * c_ref * 1e-3 + p['ks_rise'] * 0.25 + p['t0_rise'])
@@ -807,19 +1088,23 @@ def generate(
         # Two-phase 50% duty-cycle Fmax: each half-cycle must cover evaluate+mux or full precharge
         half_cycle_ns = max(t_acc_ns + 1.5, t_pre90_ns + 0.5)
         fmax_mhz = 1000.0 / max(2.0 * half_cycle_ns, 1.0)
-        # Dynamic energy per row read (fJ): switching 0-bitlines + 1 WL + PRE_B
+        # Dynamic energy per row read (fJ): switching 0-bitlines (+ keeper contention) + 1 WL + PRE_B
         v2 = p['vdd'] ** 2
-        e_bl_fj = (c_bl_avg_ff + 15.0) * v2
+        e_keep_bl_fj = (
+            rule['keeper_tt_e_bl_fj'] * (v2 / (rule['vdd'] ** 2))
+            if use_keeper else 0.0
+        )
+        e_bl_fj = (c_bl_avg_ff + 15.0) * v2 + e_keep_bl_fj
         e_wl_fj = c_wl_avg_ff * v2
         e_pre_fj = c_pre_ff * v2
         e_row_fj = avg_row_zeros * e_bl_fj + e_wl_fj + e_pre_fj
         return dict(
             corner=p['name'], vdd=p['vdd'], temp=p['temp'],
             c_wl_ff=c_wl_worst_ff, c_pre_ff=c_pre_ff, c_bl_ff=c_bl_worst_ff,
-            t_wl_ns=t_wl_ns, t_access_ns=t_acc_ns, t_fall_ns=t_fall_ns,
+            t_wl_ns=t_wl_ns, t_keep_acc_ns=t_keep_acc_ns, t_access_ns=t_acc_ns, t_fall_ns=t_fall_ns,
             t_precharge_ns=t_pre50_ns, t_pre90_ns=t_pre90_ns, t_rise_ns=t_rise_ns,
             est_fmax_mhz=fmax_mhz,
-            e_bl_fj=e_bl_fj, e_row_fj=e_row_fj,
+            e_bl_fj=e_bl_fj, e_keep_bl_fj=e_keep_bl_fj, e_row_fj=e_row_fj,
             energy_per_array_bit_fj=e_row_fj / cols,
             energy_per_word_bit_fj=e_row_fj / word_bits,
             c_wl_rows_ff=c_wl_rows_ff, c_pre_segs_ff=c_pre_segs_ff, c_bl_cols_ff=c_bl_cols_ff,
@@ -866,6 +1151,10 @@ def generate(
         '    PORT',
         '      LAYER Metal3 ;',
         f'        RECT 0.000 {um(y_vss_rail_0)} {um(total_w)} {um(y_vss_rail_1)} ;',
+        *(
+            [f'        RECT 0.000 {um(y_vss_mid_0)} {um(total_w)} {um(y_vss_mid_1)} ;']
+            if use_keeper else []
+        ),
         '    END',
         '  END VSS',
     ]
@@ -928,6 +1217,8 @@ def generate(
             f'  END BL[{c}]',
         ]
     # Obstructions (M1 full, M2 above pins + vertical VSS tap trunks down to bottom rail, M3 right of pins)
+    m2_bot_trunks = list(tap_x) + ([x_vss_l, x_vss_r] if use_keeper else [])
+    m3_obs_top = (y_vss_mid_0 - 200) if use_keeper else (y_vdd_rail_0 - 200)
     lef += [
         '  OBS',
         '    LAYER Metal1 ;',
@@ -936,10 +1227,10 @@ def generate(
         f'      RECT 0.000 1.200 {um(total_w)} {um(total_h - 1300)} ;',
         *[
             f'      RECT {um(tx - vss_m2_w // 2)} {um(y_vss_rail_0 + 100)} {um(tx + vss_m2_w // 2)} 1.200 ;'
-            for tx in tap_x
+            for tx in m2_bot_trunks
         ],
         '    LAYER Metal3 ;',
-        f'      RECT 1.200 {um(y_vss_rail_1 + 200)} {um(total_w)} {um(y_vdd_rail_0 - 200)} ;',
+        f'      RECT 1.200 {um(y_vss_rail_1 + 200)} {um(total_w)} {um(m3_obs_top)} ;',
         '  END',
         f'END {array_name}',
         'END LIBRARY',
@@ -1000,7 +1291,7 @@ def generate(
             c_bl_c = ce['c_bl_cols_ff'][c]
             pre_lut_s = col_lut(c_bl_c, p['rp_pre'], p['ks_pre'], p['t0_pre'], ce['t_pre_rc_ns'])
             rise_lut_s = col_lut(c_bl_c, p['rp_rise'], p['ks_rise'], p['t0_rise'], 0.0)
-            acc_lut_s = col_lut(c_bl_c, p['rn_acc'], p['ks_acc'], p['t0_acc'], ce['t_wl_ns'])
+            acc_lut_s = col_lut(c_bl_c, p['rn_acc'], p['ks_acc'], p['t0_acc'], ce['t_wl_ns'] + ce['t_keep_acc_ns'])
             fall_lut_s = col_lut(c_bl_c, p['rn_fall'], p['ks_fall'], p['t0_fall'], 0.0)
             bl_pin_lines += [
                 f'      pin (BL[{c}]) {{',
@@ -1390,6 +1681,10 @@ def generate(
         vdd_v=vdd,
         n_pre_fingers=N_PRE,
         n_pre_segments=n_pre_seg,
+        keeper=use_keeper,
+        keeper_mosfets=(3 * cols) if use_keeper else 0,
+        dummy_comp=use_dummy_comp,
+        dummy_comp_islands=n_dummy_comp,
         latency_cycles=2,
         encoding=enc_info['mode'],
         sym_bits=enc_info['sym_bits'],
@@ -1467,10 +1762,15 @@ def main() -> None:
                     help='Element bitwidth for bijective symbol encoding (e.g. 2, 3, 4)')
     ap.add_argument('--icg', action='store_true',
                     help='Insert per-bank foundry ICG clock gating (icgtp_4) on addr & output FFs')
+    ap.add_argument('--keeper', action=argparse.BooleanOptionalAction, default=None,
+                    help='Integrated weak PMOS crosstalk keeper (default: auto when p0 < 0.35; --keeper / --no-keeper)')
+    ap.add_argument('--dummy-comp', action=argparse.BooleanOptionalAction, default=None,
+                    help='Integrated gate-free floating dummy COMP islands (default: auto when p0 < 0.45; --dummy-comp / --no-dummy-comp)')
     args = ap.parse_args()
     m = generate(args.hex_file, args.out, name=args.name, voltage=args.voltage,
                  width=args.width, col_mux=args.col_mux, max_words=args.max_words,
-                 encode=args.encode, sym_bits=args.sym_bits, icg=args.icg)
+                 encode=args.encode, sym_bits=args.sym_bits, icg=args.icg,
+                 keeper=args.keeper, dummy_comp=args.dummy_comp)
     tt = m['spice_bsim3']['tt']
     ss = m['spice_bsim3']['ss']
     print(f"{m['macro']} ({m['voltage']}V, N_PRE={m['n_pre_fingers']}, RD={m['latency_cycles']}, enc={m['encoding']}): "

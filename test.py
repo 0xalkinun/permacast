@@ -635,7 +635,9 @@ with tempfile.TemporaryDirectory() as tmp:
         gds = Path(m['files']['gds']).read_bytes()
         assert gds[:6] == b'\x00\x06\x00\x02\x02\x58' and gds[-4:] == b'\x00\x04\x04\x00'
         sp = Path(m['files']['spice']).read_text()
-        assert sp.count('MN_') == m['zero_bits'] and sp.count('MP_') == m['cols'] * m['n_pre_fingers']
+        k_n = m['cols'] if m.get('keeper') else 0
+        k_p = 2 * m['cols'] if m.get('keeper') else 0
+        assert sp.count('MN_') == m['zero_bits'] + k_n and sp.count('MP_') == m['cols'] * m['n_pre_fingers'] + k_p
         lef = Path(m['files']['lef']).read_text()
         assert 'CLASS BLOCK ;' in lef and 'PIN PRE_B' in lef and 'PIN BL[0]' in lef
         for ck in ('tt', 'ss', 'ff'):
