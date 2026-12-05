@@ -20,13 +20,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-ROOT = Path('/home/alkin/Desktop/permacast')
+ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / 'out/paper1_v3/ml_baselines'
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'out/ablation_sweep'))
-sys.path.insert(0, str(ROOT / 'out/paper1_v2'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chess_data as cd
 import train

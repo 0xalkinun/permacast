@@ -2,8 +2,8 @@
 """Generate all 7 IEEE/JSSC-grade vector PDF figures for Permacast Paper 1 (v3).
 
 Reads 100% canonical measured/extracted data from:
-  - out/paper1_v3/master_paper1_data.json
-  - out/paper1_v2/gds_crops/crop_*_polys.json
+  - paper/data/master_paper1_data.json
+  - paper/data/gds_crops/crop_*_polys.json
   - boards/*-die.png
 
 Produces 7 deterministic vector PDFs in paper/figs/:

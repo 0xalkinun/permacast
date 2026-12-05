@@ -25,14 +25,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-ROOT = Path('/home/alkin/Desktop/permacast')
+ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / 'out/paper1_v3/ml_baselines'
 SHARD_DIR = OUT_DIR / 'w3a8_shards'
 SHARD_DIR.mkdir(parents=True, exist_ok=True)
 
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'out/ablation_sweep'))
-sys.path.insert(0, str(ROOT / 'out/paper1_v2'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from boards.gf180_rom import RULES, encode_rom, plan_array
 from run_ablation import eval_bank_bsim3

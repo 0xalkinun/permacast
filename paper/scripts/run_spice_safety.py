@@ -142,7 +142,7 @@ def run_parallel_ngspice(
     )
     subprocess.check_call([
         'docker', 'run', '--rm', '-w', '/work',
-        '-v', '/home/alkin/.ciel:/pdk:ro',
+        '-v', f"{os.environ.get('PDK_ROOT', str(Path.home() / '.ciel'))}:/pdk:ro",
         '-v', f'{WORK_DIR}:/work',
         'permacast-ngspice:latest', 'sh', f'/work/{subdir}/run_master.sh',
     ])

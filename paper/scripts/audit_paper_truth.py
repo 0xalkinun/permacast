@@ -14,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("/home/alkin/Desktop/permacast")
+ROOT = Path(__file__).resolve().parents[2]
 JSON_PATH = ROOT / "paper/data/master_paper1_data.json"
 TEX_PATH = ROOT / "paper/main.tex"
 BIB_PATH = ROOT / "paper/refs.bib"

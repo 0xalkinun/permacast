@@ -36,11 +36,11 @@ from torch.utils.data import DataLoader
 import torchvision
 import torchvision.transforms as T
 
-ROOT = Path('/home/alkin/Desktop/permacast')
-OUT_DIR = ROOT / 'out/paper1_v2'
+ROOT = Path(__file__).resolve().parents[2]
+OUT_DIR = Path(__file__).resolve().parent
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'out/ablation_sweep'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from boards.gf180_rom import (
     PL_CAP,
